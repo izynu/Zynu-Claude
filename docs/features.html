@@ -24,7 +24,7 @@
   <p class="intro">Zynu-Claude is a thin wrapper around <code>claude</code>. It does not reimplement the agent. It changes where the session goes, and keeps the session healthy on the way there. Everything below is behaviour you can see in the code, not a promise.</p>
 
   <div class="facts">
-    <div class="fact"><b>9</b><span>providers routed</span></div>
+    <div class="fact"><b>22</b><span>providers routed</span></div>
     <div class="fact"><b>1</b><span>proxy per provider</span></div>
     <div class="fact"><b>10</b><span>bundled skills</span></div>
     <div class="fact"><b>2</b><span>browser engines</span></div>
@@ -57,7 +57,7 @@ zynu-claude --dangerously-skip-permissions</code></pre>
 
   <section class="section">
     <h2>One proxy per provider</h2>
-    <p class="lead">Claude Code speaks Anthropic Messages. Some providers speak Chat Completions and nothing else, so a request sent straight at them returns 404. For those, the wrapper runs a small local proxy for the life of the session. Native providers run behind a pass-through that only absorbs rate limits.</p>
+    <p class="lead">Claude Code speaks Anthropic Messages. Some providers speak Chat Completions and nothing else, so a request sent straight at them returns 404. For those, the wrapper runs a small local proxy for the life of the session. Native providers run behind a pass-through that only absorbs rate limits. On Windows, the installer ships the Numes-only <code>zynu-claude</code> command; the provider menu and per-provider wrappers are installed by <code>install.sh</code> on Linux, macOS and WSL.</p>
     <table class="table-full">
       <thead><tr><th>Provider</th><th>Kind</th><th>What the proxy does</th></tr></thead>
       <tbody>
@@ -66,18 +66,30 @@ zynu-claude --dangerously-skip-permissions</code></pre>
         <tr><td>Groq</td><td>OpenAI</td><td>Translates, drops strict-rejected fields, caps output at 32k</td></tr>
         <tr><td>Logfare</td><td>Native</td><td>Passes the request through, absorbs 429s</td></tr>
         <tr><td>Coarena, TokenHarbor, OpenRouter, Kenari, Crowllm</td><td>Native</td><td>Passes through, absorbs 429s</td></tr>
+        <tr><td>CanTrust</td><td>OpenAI</td><td>Translates; reads the <code>{"models":[...]}</code> catalog and per-million prices</td></tr>
+        <tr><td>UnoRouter, TokenReply, LiteRouter</td><td>Native</td><td>Passes through; filters non-chat endpoints and free/paid ids</td></tr>
+        <tr><td>Inferway</td><td>OpenAI</td><td>Translates; drops chat-disabled models</td></tr>
+        <tr><td>Gemini</td><td>OpenAI</td><td>Translates; preserves <code>thought_signature</code> on tool calls across turns</td></tr>
+        <tr><td>W&amp;B Inference</td><td>OpenAI</td><td>Translates; catalog carries no prices, so free-only is lifted</td></tr>
+        <tr><td>DeepAI</td><td>OpenAI</td><td>Translates on the <code>/deepai_code</code> lane; prices are Theos per request</td></tr>
+        <tr><td>TokenRouter</td><td>OpenAI</td><td>Translates; keeps <code>:free</code> and <code>-free</code> rows</td></tr>
+        <tr><td>BeatAPI</td><td>Native</td><td>Passes through; reads the catalogue on <code>api.beatapi.io/v1/text/models</code></td></tr>
+        <tr><td>AIHubMix</td><td>Native</td><td>Passes through; reads the catalogue on <code>/api/v1/models</code></td></tr>
+        <tr><td>APInex</td><td>Native</td><td>Passes through; takes the <code>free/</code> aliases marked <code>allowFree</code></td></tr>
+        <tr><td>Sandbase</td><td>Native</td><td>Passes through; enabled chat rows only, <code>:free</code> ids stay free</td></tr>
       </tbody>
     </table>
   </section>
 
   <section class="section">
     <h2>Rate limits absorbed, not surfaced</h2>
-    <p class="lead">A 429 or a 5xx is retried with the provider's own <code>Retry-After</code> when it sends one, and with exponential backoff and jitter when it does not. Key validation is the exception: it fails fast, so a bad key is reported at once instead of after a long wait.</p>
+    <p class="lead">A 429 or a 5xx is retried with the provider's own <code>Retry-After</code> when it sends one, and with exponential backoff and jitter when it does not. A 402 or a quota-exhausted 429 is a billing stop and is returned at once instead of being retried. Key validation is the exception: it fails fast, so a bad key is reported immediately, and a transport failure or 5xx from the native credential probe fails closed.</p>
     <div class="three">
-      <div class="panel"><h3>Named wait</h3><p>When the provider sends <code>Retry-After</code>, the proxy waits exactly that long, capped.</p></div>
+      <div class="panel"><h3>Named wait</h3><p>When the provider sends <code>Retry-After</code> or a millisecond spelling, the proxy waits exactly that long, capped, and relays the header back on errors.</p></div>
       <div class="panel"><h3>Backoff with jitter</h3><p>With no hint, it backs off exponentially and adds jitter, so parallel sessions do not retry in lockstep.</p></div>
       <div class="panel"><h3>Fast-fail probe</h3><p>Key validation uses one retry, not the session budget, so a wrong key is reported immediately.</p></div>
     </div>
+    <p class="lead" style="margin-top:1.5rem">The local proxy also rejects bodies above 32 MiB with HTTP 413, validates the upstream URL before starting, translates <code>tool_choice</code> <code>none</code>, forwards <code>anthropic-beta</code> on native passthrough, and answers <code>/health</code>, <code>/health/ready</code> and <code>/metrics</code>.</p>
   </section>
 
   <section class="section">
@@ -108,7 +120,7 @@ zynu-claude --dangerously-skip-permissions</code></pre>
       </div>
       <div class="panel">
         <h3>What it refuses</h3>
-        <p>A key of the wrong shape for the route is named and refused, not sent upstream and reported as a broken key. A <code>coa_</code> key or a Logfare app id gets its own message.</p>
+        <p>A key whose prefix belongs to another provider is named and refused, not sent upstream and reported as a broken key. A <code>coa_</code> key or a Logfare app id gets its own message. A base URL on another provider's host is refused too.</p>
       </div>
     </div>
   </section>
@@ -134,7 +146,7 @@ zynu-browse act e5 click</code></pre>
 
   <section class="section">
     <h2>Bundled skills</h2>
-    <p class="lead">Ten skills across ten categories ship with the package and install by default into Claude Code's skills directory. They are written as one set: each names the others, so a task that spans phases uses all of them.</p>
+    <p class="lead">Ten skills across ten categories ship with the package. In a terminal the installer asks yes or no before installing them into Claude Code's skills directory; non-interactive installs include them by default. They are written as one set: each names the others, so a task that spans phases uses all of them.</p>
     <div class="panel">
       <p style="margin:0">Reconnaissance, web testing, network, host hardening, binary analysis, payloads, containers, practice labs, web browsing, and a full audit workflow. <a href="skills.html">See the skills</a>.</p>
     </div>

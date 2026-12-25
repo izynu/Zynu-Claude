@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""zynu-claude-numes-proxy — Anthropic Messages in, a provider's Chat
-Completions out.
+"""zynu-claude-proxy — Anthropic Messages in, a provider's Chat Completions out.
 
 Claude Code speaks the **Anthropic Messages API** (``POST /v1/messages``) and
 nothing else. The OpenAI-compatible providers this package routes to speak the
@@ -10,8 +9,14 @@ translates between the two.
 One proxy per provider, started by ``zynu-<provider>`` for the life of a
 session and killed on exit. ``--provider`` selects the provider's profile (its
 default model, max_tokens ceiling, which optional fields it rejects, and its
-retry pace); ``--upstream`` is that provider's API root. A profile is data, not
-code — a new provider is a new row in ``PROFILES``, never a new file.
+retry pace); ``--upstream`` is that provider's API root.
+
+The engine is shared translation code, but every provider has its own
+executable proxy launcher under ``scripts/proxies/zynu-<provider>-proxy``.
+Each launcher pins its provider (and its default upstream and model), so a
+session started for one provider runs that provider's own proxy and cannot be
+pointed at another provider's endpoint by accident. A profile is data; the
+per-provider proxy files make the provider boundary visible on disk.
 
 It is deliberately small and stdlib-only. No key is stored here: the key
 arrives on every request in the ``Authorization`` header Claude Code already
@@ -27,16 +32,17 @@ What is translated
   a prose-only gateway there is no prompt-emulated tool protocol here
 * ``max_tokens``, ``temperature``, ``top_p``, ``top_k``, ``stop_sequences``,
   ``tool_choice`` and ``parallel_tool_calls``
-* streaming: Numes' SSE becomes Anthropic SSE, with text streamed live and
+* streaming: OpenAI SSE becomes Anthropic SSE, with text streamed live and
   tool blocks flushed at the end of the turn
-* errors: Numes' OpenAI/OpenRouter envelope becomes an Anthropic error envelope
+* errors: the provider's OpenAI/Anthropic error envelope becomes an Anthropic
+  error envelope
 
 Not translated (and why)
 ------------------------
-* ``thinking`` / ``reasoning`` -- Numes accepts a ``reasoning`` object, but the
+* ``thinking`` / ``reasoning`` -- some providers accept a ``reasoning`` object, but the
   effort vocabulary and the Anthropic budget are not the same thing; omitting
   it degrades gracefully instead of sending a field the chosen model rejects.
-* prompt-cache directives -- ``cache_control`` is accepted by some Numes
+* prompt-cache directives -- ``cache_control`` is accepted by some provider
   endpoints, but it is a cost optimisation, not correctness, and mapping the
   block-level form is lossy.
 * images in tool results -- the OpenAI tool message carries text only.
@@ -45,13 +51,16 @@ Not translated (and why)
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import math
 import os
 import signal
 import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from urllib.parse import urlsplit
@@ -66,8 +75,8 @@ DEFAULT_MODEL = "deepseek/deepseek-v4.1-flash:free"
 #: Claude Code itself is the only client; 32 MiB is far beyond any real turn.
 MAX_BODY = 32 * 1024 * 1024
 
-#: Numes caps max_tokens at 131,072. The wrapper passes the selected model's
-#: own ceiling, which is usually lower.
+#: Claude Code's own largest request is far below this; a provider profile may
+#: impose a lower ceiling. The wrapper passes the selected model's own ceiling.
 MAX_OUTPUT_HARD_CAP = 131072
 
 #: Retry configuration for rate limits (429). Can be overridden via env vars:
@@ -81,7 +90,23 @@ PROXY_MAX_DELAY = float(os.environ.get("ZYNU_CLAUDE_PROXY_MAX_DELAY", "30"))
 #: Borrowed client-side handling for the /model picker. This proxy does not use
 #: it, but keeping the name here documents why every catalogue id needs
 #: behavesAs, and the tests assert it is the same value the wrapper writes.
-BEHAVES_AS = "claude-sonnet-4-5"
+BEHAVES_AS = "claude-sonnet-5"
+
+
+def machine_id_sha256() -> str:
+    """Hash the host machine id for providers that bind a lane to the device."""
+    for path in ("/etc/machine-id", "/var/lib/dbus/machine-id"):
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                value = handle.read().strip().lower()
+        except OSError:
+            continue
+        if value:
+            return hashlib.sha256(value.encode("utf-8")).hexdigest()
+    return ""
+
+
+MACHINE_ID = machine_id_sha256()
 
 
 # ---------------------------------------------------------------------------
@@ -97,8 +122,10 @@ BEHAVES_AS = "claude-sonnet-4-5"
 # Every key here is consulted at request time, so a profile is data, not code:
 
 _PROFILE_KEYS = (
+    "key",             # short provider identifier, for provider-specific quirks
     "name",            # human label, used in errors and /health
     "host",            # substring of the upstream host, for auto-detection
+    "upstream",        # that provider's API root when --upstream is omitted
     "env_key",         # the env var the provider's own docs export
     "default_model",   # used when the request names an Anthropic tier
     "max_output_cap",  # hard ceiling on max_tokens for this provider
@@ -112,14 +139,22 @@ _PROFILE_KEYS = (
     "request_timeout", # seconds for one upstream request
     "extra_headers",   # provider-specific headers (e.g. attributing headers)
     "passthrough",     # native Anthropic: forward /v1/messages unchanged
+    "chat_path",       # relative apex route or absolute "/deepai_code/..." path
+    "auth_header",     # outbound credential header name
+    "auth_prefix",     # outbound credential prefix ("" for api-key providers)
+    "strip_model_prefix",  # catalogue-only prefix (e.g. "deepai/") removed on send
+    "force_stream_flag",   # send stream:false when the request is not streaming
+    "models_path",     # provider-specific catalogue path, when not /v1/models
 )
 
 
 def _profile(**over):
     """A profile with conservative defaults, overridden by *over*."""
     base = dict(
+        key="",
         name="OpenAI-compatible",
         host="",
+        upstream="",
         env_key="",
         default_model="",
         max_output_cap=131072,
@@ -134,19 +169,29 @@ def _profile(**over):
         request_timeout=600,
         extra_headers={},
         passthrough=False,
+        chat_path="chat/completions",
+        auth_header="Authorization",
+        auth_prefix="Bearer ",
+        strip_model_prefix="",
+        force_stream_flag=False,
+        models_path="",
     )
     base.update(over)
     return base
 
 
-#: Every routed provider has a row. The OpenAI-compatible ones (numes, groq,
-#: nvidia) are translated; the native-Anthropic ones (logfare, coarena,
-#: tokenharbor, openrouter, kenari, crowllm) are passed through unchanged and
-#: only gain 429 absorption from sitting behind one process per provider.
+#: Every routed provider has its own row, and its own executable proxy file in
+#: scripts/proxies/. The OpenAI-compatible ones (numes, groq, nvidia, cantrust,
+#: inferway, gemini, wandb, deepai, tokenrouter) are translated; the
+#: native-Anthropic ones (logfare, coarena, tokenharbor, openrouter, kenari,
+#: crowllm, unorouter, tokenreply, literouter, beatapi, aihubmix, apinex,
+#: sandbase) are passed through unchanged and only gain 429 absorption from
+#: sitting behind one process per provider.
 PROFILES = {
     "numes": _profile(
         name="Numes",
         host="api.numes.ai",
+        upstream="https://api.numes.ai/api/v1",
         env_key="NUMES_API_KEY",
         default_model="deepseek/deepseek-v4.1-flash:free",
         max_output_cap=131072,
@@ -160,6 +205,7 @@ PROFILES = {
     "groq": _profile(
         name="Groq",
         host="api.groq.com",
+        upstream="https://api.groq.com/openai/v1",
         env_key="GROQ_API_KEY",
         default_model="openai/gpt-oss-120b",
         max_output_cap=32768,
@@ -175,6 +221,7 @@ PROFILES = {
     "nvidia": _profile(
         name="NVIDIA",
         host="integrate.api.nvidia.com",
+        upstream="https://integrate.api.nvidia.com/v1",
         env_key="NVIDIA_API_KEY",
         default_model="nvidia/nemotron-3.5-lightning-30b-a3b",
         max_output_cap=32768,
@@ -191,7 +238,9 @@ PROFILES = {
     "logfare": _profile(
         name="Logfare",
         host="logfare.ai",
+        upstream="https://logfare.ai",
         env_key="LOGFARE_API_KEY",
+        default_model="openai/gpt-6-luna",
         # Logfare speaks Anthropic Messages natively. The proxy therefore does
         # NOT translate: it forwards /v1/messages and streams the reply back
         # unchanged. Its only job here is 429 absorption, which it needs: a
@@ -204,19 +253,132 @@ PROFILES = {
         request_timeout=900,
     ),
     "coarena": _profile(
-        name="Coarena", host="coarena.ai", env_key="COARENA_API_KEY",
+        name="Coarena", host="coarena.ai",
+        upstream="https://coarena.ai/api", env_key="COARENA_API_KEY",
+        default_model="gpt-6-luna",
         passthrough=True, retries=6, base_delay=1.0, max_delay=20.0),
     "tokenharbor": _profile(
-        name="TokenHarbor", host="tokenharbor.ai", env_key="TOKENHARBOR_API_KEY",
+        name="TokenHarbor", host="tokenharbor.ai",
+        upstream="https://tokenharbor.ai", env_key="TOKENHARBOR_API_KEY",
+        default_model="mimo-v2.5:free",
         passthrough=True, retries=6, base_delay=1.0, max_delay=20.0),
     "openrouter": _profile(
-        name="OpenRouter", host="openrouter.ai", env_key="OPENROUTER_API_KEY",
+        name="OpenRouter", host="openrouter.ai",
+        upstream="https://openrouter.ai/api", env_key="OPENROUTER_API_KEY",
+        default_model="anthropic/inclusionai/ling-3.2-flash:free[1m]",
         passthrough=True, retries=6, base_delay=1.0, max_delay=20.0),
     "kenari": _profile(
-        name="Kenari", host="kenari.id", env_key="KENARI_API_KEY",
+        name="Kenari", host="kenari.id",
+        upstream="https://kenari.id", env_key="KENARI_API_KEY",
+        default_model="beam-1-0:free",
         passthrough=True, retries=6, base_delay=1.0, max_delay=20.0),
     "crowllm": _profile(
-        name="Crowllm", host="crowllm.com", env_key="CROWLLM_API_KEY",
+        name="Crowllm", host="crowllm.com",
+        upstream="https://crowllm.com", env_key="CROWLLM_API_KEY",
+        default_model="qwen-3.8-27b:free",
+        passthrough=True, retries=6, base_delay=1.0, max_delay=20.0),
+    "cantrust": _profile(
+        name="CanTrust", host="api.cantrustai.xyz",
+        upstream="https://api.cantrustai.xyz", env_key="CANTRUST_API_KEY",
+        default_model="deepseek/deepseek-v4.1-flash",
+        models_path="/api/models",
+        max_output_cap=65536,
+        supports_top_k=True,
+        retries=6, base_delay=1.0, max_delay=20.0),
+    "unorouter": _profile(
+        name="UnoRouter", host="api.unorouter.com",
+        upstream="https://api.unorouter.com", env_key="UNOROUTER_API_KEY",
+        default_model="gemini-2.5-flash:free",
+        passthrough=True, retries=6, base_delay=1.0, max_delay=20.0),
+    "tokenreply": _profile(
+        name="TokenReply", host="api.tokenreply.com",
+        upstream="https://api.tokenreply.com",
+        env_key="TOKENREPLY_API_KEY",
+        default_model="nemotron-3.5-lightning-free",
+        passthrough=True, retries=6, base_delay=1.0, max_delay=20.0),
+    "inferway": _profile(
+        name="Inferway", host="api.inferway.ai",
+        upstream="https://api.inferway.ai/v1", env_key="INFERWAY_API_KEY",
+        default_model="qwen/qwen4-35b-a3b-uncensored",
+        max_output_cap=65536,
+        supports_top_k=True,
+        retries=5, base_delay=1.0, max_delay=30.0),
+    "gemini": _profile(
+        name="Gemini", host="generativelanguage.googleapis.com",
+        upstream="https://generativelanguage.googleapis.com/v1beta/openai",
+        env_key="GEMINI_API_KEY",
+        default_model="gemini-3.5-flash-lite",
+        max_output_cap=65536,
+        # Gemini's OpenAI shim rejects unknown fields with a 400 rather than
+        # ignoring them, and the penalty fields are disabled on some models.
+        drop=("top_k", "logit_bias", "presence_penalty", "frequency_penalty"),
+        supports_top_k=False,
+        retries=4, base_delay=1.0, max_delay=20.0),
+    "wandb": _profile(
+        name="Weights & Biases", host="api.inference.wandb.ai",
+        upstream="https://api.inference.wandb.ai",
+        env_key="WANDB_API_KEY",
+        default_model="deepseek-ai/DeepSeek-V4.1-Flash",
+        max_output_cap=32768,
+        # Some served models use speculative decoding, which refuses logit_bias.
+        drop=("logit_bias",),
+        supports_top_k=False,
+        retries=5, base_delay=1.0, max_delay=30.0),
+    "deepai": _profile(
+        key="deepai",
+        name="DeepAI", host="api.deepai.org",
+        upstream="https://api.deepai.org", env_key="DEEPAI_API_KEY",
+        default_model="deepai/glm-5.3-flash",
+        # DeepAI's code lane is not OpenAI-shaped: it lives under /deepai_code,
+        # takes the key in api-key, requires the Theos lane headers, strips the
+        # catalogue-only "deepai/" prefix, and always wants an explicit stream
+        # boolean. top_k is not part of its schema.
+        chat_path="/deepai_code/chat/completions",
+        auth_header="api-key",
+        auth_prefix="",
+        strip_model_prefix="deepai/",
+        force_stream_flag=True,
+        models_path="/deepai_code/models",
+        drop=("top_k",),
+        supports_top_k=False,
+        extra_headers={
+            "X-DeepAI-Code-Theos": "7",
+            "X-DeepAI-Code-Instance": "00000000000000000000000000000000",
+        },
+        retries=4, base_delay=1.0, max_delay=20.0),
+    "tokenrouter": _profile(
+        name="TokenRouter", host="api.tokenrouter.com",
+        upstream="https://api.tokenrouter.com",
+        env_key="TOKENROUTER_API_KEY",
+        default_model="deepseek/deepseek-v4.1-flash-1214-free",
+        retries=4, base_delay=1.0, max_delay=30.0),
+    "literouter": _profile(
+        name="LiteRouter", host="api.literouter.com",
+        upstream="https://api.literouter.com",
+        env_key="LITEROUTER_API_KEY",
+        default_model="deepseek-flash-thinking:free",
+        passthrough=True, retries=6, base_delay=1.0, max_delay=20.0),
+    "aihubmix": _profile(
+        name="AIHubMix", host="aihubmix.com",
+        upstream="https://aihubmix.com", env_key="AIHUBMIX_API_KEY",
+        default_model="coding-glm-5-free",
+        models_path="/api/v1/models",
+        passthrough=True, retries=6, base_delay=1.0, max_delay=20.0),
+    "beatapi": _profile(
+        name="BeatAPI", host="direct.beatapi.io",
+        upstream="https://direct.beatapi.io", env_key="BEATAPI_API_KEY",
+        default_model="deepseek-v4.1-flash-free",
+        models_path="https://api.beatapi.io/v1/text/models",
+        passthrough=True, retries=6, base_delay=1.0, max_delay=20.0),
+    "apinex": _profile(
+        name="APInex", host="api.apinex.bond",
+        upstream="https://api.apinex.bond", env_key="APINEX_API_KEY",
+        default_model="free/deepseek-v4.1-flash",
+        passthrough=True, retries=6, base_delay=1.0, max_delay=20.0),
+    "sandbase": _profile(
+        name="Sandbase", host="api.sandbase.ai",
+        upstream="https://api.sandbase.ai", env_key="SANDBASE_API_KEY",
+        default_model="deepseek/deepseek-v4.1-flash:free",
         passthrough=True, retries=6, base_delay=1.0, max_delay=20.0),
 }
 
@@ -229,18 +391,117 @@ GENERIC_PROFILE = _profile(name="OpenAI-compatible")
 ACTIVE_PROFILE = dict(GENERIC_PROFILE)
 
 
+class ProxyMetrics:
+    """Small thread-safe request counter for /metrics."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self.started = time.monotonic()
+        self.requests_total = 0
+        self.errors_total = 0
+        self.retries_429 = 0
+        self.retries_5xx = 0
+        self.status_counts: dict[str, int] = {}
+        self.total_latency_ms = 0.0
+        self.last_error = ""
+
+    def record_retry(self, status: int) -> None:
+        with self._lock:
+            if status == 429:
+                self.retries_429 += 1
+            elif status in (500, 502, 503, 504):
+                self.retries_5xx += 1
+
+    def record(self, status: int, latency_ms: float, error: str = "") -> None:
+        with self._lock:
+            self.requests_total += 1
+            key = str(status)
+            self.status_counts[key] = self.status_counts.get(key, 0) + 1
+            self.total_latency_ms += latency_ms
+            if status >= 400 or status == 0 or error:
+                self.errors_total += 1
+                if error:
+                    self.last_error = error[:240]
+
+    def snapshot(self, provider: str, model: str, upstream: str) -> dict:
+        with self._lock:
+            avg = (round(self.total_latency_ms / self.requests_total, 1)
+                   if self.requests_total else 0.0)
+            return {
+                "ok": True,
+                "provider": provider,
+                "model": model,
+                "upstream": upstream,
+                "uptime_sec": round(time.monotonic() - self.started, 1),
+                "requests_total": self.requests_total,
+                "errors_total": self.errors_total,
+                "retries_429": self.retries_429,
+                "retries_5xx": self.retries_5xx,
+                "avg_latency_ms": avg,
+                "status_counts": dict(self.status_counts),
+                "last_error": self.last_error,
+            }
+
+
+METRICS = ProxyMetrics()
+
+
+def _normalise_host(host: str) -> str:
+    """Lower-case a hostname and drop trailing root dots (api.example.com.)."""
+    host = (host or "").strip().lower()
+    while host.endswith("."):
+        host = host[:-1]
+    return host
+
+
+def _profile_hosts(profile: dict) -> list:
+    """Hostnames that belong to *profile* (API host and absolute catalogue host)."""
+    hosts = []
+    candidates = [profile.get("host") or ""]
+    models_path = str(profile.get("models_path") or "")
+    if models_path.startswith(("http://", "https://")):
+        try:
+            candidates.append(urlsplit(models_path).hostname or "")
+        except ValueError:
+            pass
+    for candidate in candidates:
+        candidate = _normalise_host(candidate)
+        if candidate and candidate not in hosts:
+            hosts.append(candidate)
+    return hosts
+
+
+def provider_for_host(host: str) -> str:
+    """The provider profile key whose host owns *host*, or empty."""
+    host = _normalise_host(host)
+    if not host:
+        return ""
+    for key, profile in PROFILES.items():
+        for expected in _profile_hosts(profile):
+            if host == expected or host.endswith("." + expected):
+                return key
+    return ""
+
+
 def profile_for(provider: str, upstream: str) -> dict:
-    """The profile for *provider*, or one inferred from *upstream*, or generic."""
-    if provider and provider in PROFILES:
-        return dict(PROFILES[provider])
+    """The profile for *provider*, or one inferred from *upstream*, or generic.
+
+    An explicit --provider is authoritative: an unrecognised name gets the
+    generic profile rather than accidentally matching another provider by host,
+    so two providers sharing a gateway never borrow each other's quirks.
+    """
+    if provider:
+        if provider in PROFILES:
+            return dict(PROFILES[provider])
+        return dict(GENERIC_PROFILE)
     host = ""
     try:
         host = (urlsplit(upstream).hostname or "")
     except ValueError:
         host = ""
-    for profile in PROFILES.values():
-        if profile["host"] and profile["host"] in host:
-            return dict(profile)
+    owner = provider_for_host(host)
+    if owner:
+        return dict(PROFILES[owner])
     return dict(GENERIC_PROFILE)
 
 
@@ -261,13 +522,20 @@ def _clean_schema(schema):
 
 
 
-class UpstreamError(Exception):
-    """A failure from Numes, already turned into a sentence for the user."""
+class PayloadTooLargeError(Exception):
+    """The request body exceeded MAX_BODY; reported as HTTP 413."""
 
-    def __init__(self, status: int, message: str):
+
+class UpstreamError(Exception):
+    """A failure from an upstream provider, already turned into a sentence."""
+
+    def __init__(self, status: int, message: str, headers: dict | None = None):
         super().__init__(message)
         self.status = status
         self.message = message
+        # Rate-limit headers worth relaying to the client (Retry-After and its
+        # millisecond spelling); empty when the provider named no wait.
+        self.headers = headers or {}
 
 
 def _error_envelope(kind: str, message: str) -> dict:
@@ -283,16 +551,44 @@ def _kind_for(status: int) -> str:
         return "not_found_error"
     if status == 429:
         return "rate_limit_error"
-    if status in (400, 422):
+    if status in (400, 413, 422):
         return "invalid_request_error"
     return "api_error"
 
 
-def explain_failure(status: int, body: str) -> str:
-    """A sentence a user can act on, from Numes' error envelope.
+# Error bodies that mean "this account/plan is out of quota right now" rather
+# than "you are going too fast". Retrying these only burns the burst on the
+# same answer; surface them at once so the user can top up or switch models.
+# Deliberately narrow: a plain rate-limit message ("slow down") must stay
+# retryable.
+_HARD_QUOTA_MARKERS = (
+    "insufficient_quota",
+    "insufficient_user_quota",
+    "insufficient credits",
+    "payment_required",
+    "quota exhausted",
+    "quota_exceeded",
+    "quota exceeded",
+    "credit balance is too low",
+    "limit: 0",
+)
 
-    Numes sometimes reports failures as HTTP 200 with an ``error`` frame (the
-    playground did), so ``status`` may be 200 and the frame is the whole story.
+
+def _hard_quota(status: int, body: str) -> bool:
+    """True when an error is a billing/quota stop, not a transient 429."""
+    if status == 402:
+        return True
+    if status != 429:
+        return False
+    lowered = (body or "").lower()
+    return any(marker in lowered for marker in _HARD_QUOTA_MARKERS)
+
+
+def explain_failure(status: int, body: str) -> str:
+    """A sentence a user can act on, from the provider's error envelope.
+
+    Some gateways report failures as HTTP 200 with an ``error`` frame, so
+    ``status`` may be 200 and the frame is the whole story.
     """
     text = (body or "").strip()
     detail = ""
@@ -315,12 +611,23 @@ def explain_failure(status: int, body: str) -> str:
     if status == 401 or "invalid api key" in lowered or "unauthorized" in lowered:
         return ("the provider rejected the API key. Create or rotate one in "
                 "the provider's dashboard.")
-    if status == 402 or error_type == "funding_held":
+    if status == 402 or error_type == "funding_held" or "insufficient quota" in lowered:
         return ("the account cannot fund this request. Add credits, or use a "
                 "free model if the provider offers one.")
     if status == 403:
+        if any(m in lowered for m in ("cloudflare", "waf", "just a moment",
+                                      "challenge", "access denied by edge")):
+            return ("the provider's edge/WAF refused the request (HTTP 403), "
+                    "often a wrong User-Agent or a blocked network: "
+                    f"{detail[:200] or 'forbidden'}")
         return f"the provider refused the request (HTTP 403): {detail[:200] or 'forbidden'}"
-    if status == 429 or "rate limit" in lowered:
+    if status == 426 or "lane_version_unsupported" in lowered:
+        return ("the provider refused the API version (HTTP 426). Update the "
+                "client or check the provider's required protocol version.")
+    if status == 429 or "rate limit" in lowered or "limit: 0" in lowered:
+        if "limit: 0" in lowered:
+            return ("the provider's quota for this key/model is zero. Check the "
+                    "plan, or pick a model with a non-zero limit.")
         return ("the provider rate-limited the request. Wait a moment and retry, "
                 "or pick a less busy model.")
     if status == 503 or error_type == "provider_unavailable":
@@ -412,6 +719,32 @@ def _tool_input(arguments) -> dict:
     return value if isinstance(value, dict) else {}
 
 
+#: Gemini's OpenAI shim requires the ``extra_content.google.thought_signature``
+#: it issued with a tool call to come back on the next turn. Anthropic's
+#: tool_use block has nowhere to carry it, so the proxy remembers the
+#: signature by tool-call id and reattaches it on the way out. One proxy serves
+#: one provider, and the map is keyed by id, so entries never cross providers.
+_THOUGHT_SIGNATURES: dict = {}
+_THOUGHT_SIGNATURES_LIMIT = 4096
+
+
+def remember_thought_signature(call_id: str, extra_content) -> None:
+    if not isinstance(call_id, str) or not call_id:
+        return
+    if not isinstance(extra_content, dict) or not extra_content:
+        return
+    _THOUGHT_SIGNATURES.pop(call_id, None)
+    _THOUGHT_SIGNATURES[call_id] = extra_content
+    while len(_THOUGHT_SIGNATURES) > _THOUGHT_SIGNATURES_LIMIT:
+        _THOUGHT_SIGNATURES.pop(next(iter(_THOUGHT_SIGNATURES)), None)
+
+
+def thought_signature_for(call_id: str):
+    if not isinstance(call_id, str):
+        return None
+    return _THOUGHT_SIGNATURES.get(call_id)
+
+
 def _tool_calls(blocks: list) -> list:
     calls = []
     for block in blocks:
@@ -421,7 +754,7 @@ def _tool_calls(blocks: list) -> list:
         if not isinstance(name, str) or not name:
             continue
         call_id = block.get("id") or ("call_" + uuid.uuid4().hex[:24])
-        calls.append({
+        call = {
             "id": call_id,
             "type": "function",
             "function": {
@@ -429,7 +762,11 @@ def _tool_calls(blocks: list) -> list:
                 "arguments": json.dumps(block.get("input") or {},
                                         ensure_ascii=False),
             },
-        })
+        }
+        extra = thought_signature_for(call_id)
+        if extra is not None:
+            call["extra_content"] = extra
+        calls.append(call)
     return calls
 
 
@@ -548,6 +885,8 @@ def anthropic_tool_choice(choice, tools: list):
         return "auto"
     if kind == "any":
         return "required"
+    if kind == "none":
+        return "none"
     if kind == "tool" and choice.get("name"):
         return {"type": "function",
                 "function": {"name": choice["name"]}}
@@ -565,11 +904,21 @@ def build_payload(body: dict, default_model: str, max_output: int = 0,
     """
     prof = profile or ACTIVE_PROFILE
     model = body.get("model")
-    if not isinstance(model, str) or "/" not in model:
-        # Claude Code names background calls after Anthropic tiers
-        # ("claude-sonnet-4-5", "sonnet", "haiku"); the catalogues have no such
-        # ids, so the session's model stands in.
+    # Claude Code names background calls after Anthropic tiers
+    # ("claude-sonnet-4-5", "sonnet", "haiku"); the catalogues have no such
+    # ids, so the session's model stands in. A provider's own slashless id
+    # (gemini-3.5-flash-lite, nemotron-3.5-lightning-free) is a real model and
+    # must be left alone.
+    tier_like = (
+        isinstance(model, str)
+        and "/" not in model
+        and model.lower().startswith(("claude-", "sonnet", "haiku", "opus"))
+    )
+    if not isinstance(model, str) or not model or tier_like:
         model = default_model
+    strip_prefix = prof.get("strip_model_prefix") or ""
+    if strip_prefix and isinstance(model, str) and model.startswith(strip_prefix):
+        model = model[len(strip_prefix):]
 
     messages = anthropic_messages(body.get("system"), body.get("messages"))
     payload: dict = {"model": model, "messages": messages}
@@ -612,6 +961,8 @@ def build_payload(body: dict, default_model: str, max_output: int = 0,
         payload["stream"] = True
         if prof.get("stream_options", True):
             payload["stream_options"] = {"include_usage": True}
+    elif prof.get("force_stream_flag"):
+        payload["stream"] = False
 
     for name in prof.get("drop", ()):
         payload.pop(name, None)
@@ -705,9 +1056,11 @@ def openai_to_anthropic(data: dict, model: str) -> dict:
         name = function.get("name")
         if not isinstance(name, str) or not name:
             continue
+        call_id = call.get("id") or ("toolu_" + uuid.uuid4().hex[:24])
+        remember_thought_signature(call_id, call.get("extra_content"))
         content.append({
             "type": "tool_use",
-            "id": call.get("id") or ("toolu_" + uuid.uuid4().hex[:24]),
+            "id": call_id,
             "name": name,
             "input": _tool_input(function.get("arguments") or "{}"),
         })
@@ -728,7 +1081,7 @@ def openai_to_anthropic(data: dict, model: str) -> dict:
 
 
 def estimate_input_tokens(body: dict) -> int:
-    """A chars/4 estimate of a request, used only where Numes reports nothing.
+    """A chars/4 estimate of a request, used only where the provider reports nothing.
 
     Streaming responses do not carry usage until the last chunk, but Anthropic's
     message_start carries input_tokens. An estimate is more useful than a
@@ -755,9 +1108,9 @@ def message_start(msg_id: str, model: str, input_tokens: int = 0) -> bytes:
             "id": msg_id, "type": "message", "role": "assistant",
             "model": model, "content": [], "stop_reason": None,
             "stop_sequence": None,
-            # Numes reports usage in the final chunk; this is an estimate so
-            # the client's context display is not stuck at zero. The exact
-            # output count arrives in message_delta.
+            # Usage arrives in the final chunk; this is an estimate so the
+            # client's context display is not stuck at zero. The exact output
+            # count arrives in message_delta.
             "usage": {"input_tokens": input_tokens, "output_tokens": 0},
         },
     })
@@ -785,8 +1138,30 @@ def tool_block(index: int, name: str, call_id: str, arguments: dict) -> list:
 
 
 # ---------------------------------------------------------------------------
-# talking to Numes
+# talking to the provider
 # ---------------------------------------------------------------------------
+
+
+def retry_after_ms(headers) -> float | None:
+    """A provider's millisecond Retry-After spelling as seconds, or None.
+
+    Several gateways (and Cloudflare in front of them) send
+    ``retry-after-ms`` / ``x-retry-after-ms`` when the wait is sub-second. It
+    is trusted before the whole-second header because it is the more precise
+    of the two when both are present.
+    """
+    for name in ("retry-after-ms", "Retry-After-Ms", "x-retry-after-ms",
+                 "X-Retry-After-Ms"):
+        raw = (headers.get(name) or "").strip()
+        if not raw:
+            continue
+        try:
+            value = float(raw) / 1000.0
+        except ValueError:
+            continue
+        if math.isfinite(value) and value >= 0:
+            return value
+    return None
 
 
 def retry_after_seconds(headers) -> float | None:
@@ -795,13 +1170,19 @@ def retry_after_seconds(headers) -> float | None:
     Both forms are legal: a number of seconds, or an HTTP date. A provider
     that names the wait is telling us exactly how long to hold — honouring it
     is what turns a burst of 429s into one clean retry instead of a spread of
-    guesses that either give up too early or hammer too soon.
+    guesses that either give up too early or hammer too soon. A millisecond
+    spelling wins when present.
     """
+    ms = retry_after_ms(headers)
+    if ms is not None:
+        return ms
     raw = (headers.get("Retry-After") or headers.get("retry-after") or "").strip()
     if not raw:
         return None
     try:
-        return max(0.0, float(raw))
+        value = float(raw)
+        if math.isfinite(value):
+            return max(0.0, value)
     except ValueError:
         pass
     try:
@@ -810,9 +1191,28 @@ def retry_after_seconds(headers) -> float | None:
         when = parsedate_to_datetime(raw)
         if when.tzinfo is None:
             when = when.replace(tzinfo=timezone.utc)
-        return max(0.0, (when - datetime.now(timezone.utc)).total_seconds())
+        value = (when - datetime.now(timezone.utc)).total_seconds()
+        return max(0.0, value) if math.isfinite(value) else None
     except (TypeError, ValueError, OverflowError):
         return None
+
+
+def retry_headers(headers) -> dict:
+    """Sanitised rate-limit headers safe to relay to the client."""
+    if not headers:
+        return {}
+    out = {}
+    for name in ("Retry-After", "Retry-After-Ms", "X-Retry-After-Ms",
+                 "x-ratelimit-limit-requests",
+                 "x-ratelimit-remaining-requests",
+                 "x-ratelimit-reset-requests"):
+        raw = headers.get(name)
+        if raw is None:
+            continue
+        value = str(raw).replace("\r", "").replace("\n", "").strip()
+        if value:
+            out[name] = value[:128]
+    return out
 
 
 def upstream_url(base: str, path: str) -> str:
@@ -822,11 +1222,17 @@ def upstream_url(base: str, path: str) -> str:
     (``.../api/v1``), but operators paste every spelling: a bare host, a host
     with ``/v1``, a full chat route. Normalise rather than send a 404.
     """
-    base = (base or DEFAULT_UPSTREAM).rstrip("/")
+    base = (base or "").rstrip("/")
+    if not base:
+        raise SystemExit("zynu-claude-proxy: no upstream configured")
     for suffix in ("/chat/completions", "/models"):
         if base.endswith(suffix):
             base = base[: -len(suffix)].rstrip("/")
     if base.endswith("/v1") or base.endswith("/api/v1"):
+        root = base
+    elif base.endswith("/v1beta/openai") or base.endswith("/v1beta"):
+        # Gemini's OpenAI-compatible shim lives directly under /v1beta/openai;
+        # appending /v1 would 404.
         root = base
     elif base.endswith("/openai"):
         root = base + "/v1"
@@ -837,17 +1243,43 @@ def upstream_url(base: str, path: str) -> str:
     return root + "/" + path.lstrip("/")
 
 
+def catalog_url(profile: dict, upstream: str) -> str:
+    """The model catalogue URL for *profile* at *upstream*.
+
+    A provider may serve its catalogue somewhere other than /v1/models, and
+    BeatAPI's catalogue lives on a different host than its Messages endpoint.
+    """
+    models_path = str(profile.get("models_path") or "")
+    if models_path.startswith(("http://", "https://")):
+        return models_path
+    if models_path:
+        if models_path.startswith("/"):
+            return upstream.rstrip("/") + models_path
+        return upstream_url(upstream, models_path)
+    return upstream_url(upstream, "models")
+
+
 def _request(path: str, key: str, payload: dict = None, stream: bool = False,
              profile: dict | None = None):
     """Make a request upstream, retrying on 429/5xx and transient network errors."""
     prof = profile or ACTIVE_PROFILE
     data = None
+    auth_hdr = prof.get("auth_header") or "Authorization"
+    auth_prefix = prof.get("auth_prefix")
+    if auth_prefix is None:
+        auth_prefix = "Bearer "
     headers = {
-        "Authorization": "Bearer " + key,
+        auth_hdr: str(auth_prefix) + key,
         "Accept": "text/event-stream" if stream else "application/json",
         "User-Agent": "zynu-claude-proxy/2.0",
     }
     headers.update(prof.get("extra_headers") or {})
+    if prof.get("passthrough"):
+        # Several native providers pick their Anthropic-shaped catalogue only
+        # when this header is present; the wrapper sends it and so must we.
+        headers.setdefault("anthropic-version", "2023-06-01")
+    if prof.get("key") == "deepai" and MACHINE_ID:
+        headers["X-DeepAI-Code-Machine"] = MACHINE_ID
     if payload is not None:
         data = json.dumps(payload).encode("utf-8")
         headers["Content-Type"] = "application/json"
@@ -866,12 +1298,22 @@ def _request(path: str, key: str, payload: dict = None, stream: bool = False,
         try:
             return urllib.request.urlopen(request, timeout=timeout)
         except urllib.error.HTTPError as error:
+            try:
+                raw = error.read().decode("utf-8", "replace")
+            except OSError:
+                raw = ""
             # 429 is the rate limit; 500/502/503/504 are the provider having a
             # bad moment. Neither is the operator's fault and both are often
             # over within a second, so both are retried. A 4xx other than 429
-            # is a real request error and is not.
-            retryable = error.code == 429 or error.code in (500, 502, 503, 504)
+            # is a real request error and is not. A 429 whose body says the
+            # account is out of quota is a billing stop: retrying it only
+            # repeats the same answer, so it is surfaced at once.
+            retryable = (
+                (error.code == 429 and not _hard_quota(error.code, raw))
+                or error.code in (500, 502, 503, 504)
+            )
             if retryable and attempt < retries:
+                METRICS.record_retry(error.code)
                 # A provider that names Retry-After knows when it will be ready;
                 # honour it (capped) rather than guessing. Otherwise exponential
                 # backoff with jitter: base * 2^attempt plus up to one base of
@@ -888,15 +1330,12 @@ def _request(path: str, key: str, payload: dict = None, stream: bool = False,
                 time.sleep(delay)
                 attempt += 1
                 continue
-            try:
-                raw = error.read().decode("utf-8", "replace")
-            except OSError:
-                raw = ""
             message = explain_failure(error.code, raw)
             if retryable and prof.get("name"):
                 message += " (gave up after %d retries on %s)" % (
                     retries, prof["name"])
-            raise UpstreamError(error.code, message) from error
+            raise UpstreamError(error.code, message,
+                                retry_headers(error.headers)) from error
         except (urllib.error.URLError, OSError) as error:
             # A connection reset mid-stream is not retried here: the client
             # already received message_start, and replaying would duplicate
@@ -905,7 +1344,7 @@ def _request(path: str, key: str, payload: dict = None, stream: bool = False,
 
 
 def iter_sse(response):
-    """Yield parsed Numes SSE objects, raising on an error frame."""
+    """Yield parsed OpenAI SSE objects, raising on an error frame."""
     for raw in response:
         try:
             line = raw.decode("utf-8", "replace").strip()
@@ -941,11 +1380,16 @@ def forward_raw(url: str, key: str, body: bytes, incoming_headers,
     The native providers speak the same protocol Claude Code does, so there is
     nothing to translate: the body goes out byte for byte, the reply comes back
     byte for byte, and the only work is absorbing 429s. This returns either
-    ``(None, response)`` on success or ``(status, message)`` on a final error.
+    ``(None, response, headers)`` on success or ``(status, message, headers)``
+    on a final error, where the headers are sanitised rate-limit headers.
     """
     prof = profile or ACTIVE_PROFILE
+    auth_hdr = prof.get("auth_header") or "Authorization"
+    auth_prefix = prof.get("auth_prefix")
+    if auth_prefix is None:
+        auth_prefix = "Bearer "
     headers = {
-        "Authorization": "Bearer " + key,
+        auth_hdr: str(auth_prefix) + key,
         "User-Agent": "zynu-claude-proxy/2.0",
         "anthropic-version": incoming_headers.get("anthropic-version")
         or "2023-06-01",
@@ -956,7 +1400,21 @@ def forward_raw(url: str, key: str, body: bytes, incoming_headers,
     if body:
         headers["Content-Type"] = (
             incoming_headers.get("content-type") or "application/json")
+    # Beta flags are part of the native protocol's request contract (e.g.
+    # prompt-caching and extended-thinking betas); dropping them changes what
+    # the provider is allowed to answer. Only known-safe protocol headers are
+    # copied — never Authorization, x-api-key, Cookie, or hop-by-hop headers.
+    for name in ("anthropic-beta", "anthropic-version"):
+        value = incoming_headers.get(name)
+        if value:
+            headers[name] = str(value).replace("\r", "").replace("\n", "")[:1024]
     headers.update(prof.get("extra_headers") or {})
+    if prof.get("passthrough"):
+        # Several native providers pick their Anthropic-shaped catalogue only
+        # when this header is present; the wrapper sends it and so must we.
+        headers.setdefault("anthropic-version", "2023-06-01")
+    if prof.get("key") == "deepai" and MACHINE_ID:
+        headers["X-DeepAI-Code-Machine"] = MACHINE_ID
 
     retries = int(prof.get("retries", 6))
     base_delay = float(prof.get("base_delay", 1.0))
@@ -969,10 +1427,18 @@ def forward_raw(url: str, key: str, body: bytes, incoming_headers,
             url, data=body or None, headers=headers,
             method="POST" if body else "GET")
         try:
-            return None, urllib.request.urlopen(request, timeout=timeout)
+            return None, urllib.request.urlopen(request, timeout=timeout), {}
         except urllib.error.HTTPError as error:
-            retryable = error.code == 429 or error.code in (500, 502, 503, 504)
+            try:
+                raw = error.read().decode("utf-8", "replace")
+            except OSError:
+                raw = ""
+            retryable = (
+                (error.code == 429 and not _hard_quota(error.code, raw))
+                or error.code in (500, 502, 503, 504)
+            )
             if retryable and attempt < retries:
+                METRICS.record_retry(error.code)
                 named = retry_after_seconds(error.headers) if error.headers else None
                 if named is not None:
                     delay = min(max(named, 0.1), max_delay)
@@ -983,42 +1449,79 @@ def forward_raw(url: str, key: str, body: bytes, incoming_headers,
                 time.sleep(delay)
                 attempt += 1
                 continue
-            try:
-                raw = error.read().decode("utf-8", "replace")
-            except OSError:
-                raw = ""
-            return error.code, raw or ("the provider returned HTTP %d" % error.code)
+            return (error.code,
+                    raw or ("the provider returned HTTP %d" % error.code),
+                    retry_headers(error.headers))
         except (urllib.error.URLError, OSError) as error:
-            return 0, "could not reach the provider: %s" % error
+            return 0, "could not reach the provider: %s" % error, {}
+
+
+def relay_response_headers(headers) -> dict:
+    """Safe native upstream response headers worth passing back to the client."""
+    out = {}
+    if not headers:
+        return out
+    for name, value in headers.items():
+        lowered = name.lower()
+        if (lowered == "content-type" or lowered in (
+                "request-id", "x-request-id", "retry-after", "retry-after-ms",
+                "x-retry-after-ms", "anthropic-organization-id")
+                or lowered.startswith("anthropic-ratelimit-")
+                or lowered.startswith("x-ratelimit-")):
+            cleaned = str(value).replace("\r", "").replace("\n", "").strip()
+            if cleaned:
+                out[name] = cleaned[:1024]
+    return out
 
 
 class Handler(BaseHTTPRequestHandler):
     _raw_body = b""
     probe_retries = 1
     protocol_version = "HTTP/1.1"
-    server_version = "zynu-claude-numes-proxy"
+    server_version = "zynu-claude-proxy"
 
     model = DEFAULT_MODEL
     upstream = DEFAULT_UPSTREAM
     max_output = 0
+    _last_status = 0
 
     def log_message(self, fmt, *args):  # noqa: A003 - silence, Claude owns tty
         pass
 
     # ---- helpers ---------------------------------------------------------
 
-    def _json(self, status: int, payload: dict) -> None:
+    def _upstream_ready(self) -> tuple:
+        """A TCP connect to the upstream host is enough to call it reachable."""
+        import socket
+        try:
+            parsed = urlsplit(self.upstream)
+            host = parsed.hostname or ""
+            port = parsed.port or (443 if parsed.scheme == "https" else 80)
+            with socket.create_connection((host, port), timeout=3.0):
+                return True, ""
+        except (OSError, ValueError) as error:
+            return False, str(error)
+
+    def _json(self, status: int, payload: dict,
+              extra_headers: dict | None = None) -> None:
+        self._last_status = status
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
+        for name, value in (extra_headers or {}).items():
+            value = str(value).replace("\r", "").replace("\n", "").strip()
+            if value and name:
+                self.send_header(name, value[:256])
         self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(body)
         self.close_connection = True
 
-    def _error(self, status: int, message: str) -> None:
-        self._json(status, _error_envelope(_kind_for(status), message))
+    def _error(self, status: int, message: str,
+               extra_headers: dict | None = None) -> None:
+        self._json(status, _error_envelope(_kind_for(status), message),
+                   extra_headers=extra_headers)
 
     def _read_body(self) -> bytes:
         length = self.headers.get("Content-Length")
@@ -1027,8 +1530,12 @@ class Handler(BaseHTTPRequestHandler):
                 size = int(length)
             except ValueError:
                 size = 0
-            if size < 0 or size > MAX_BODY:
+            if size < 0:
                 return b""
+            if size > MAX_BODY:
+                raise PayloadTooLargeError(
+                    "the request body is larger than the %d-byte limit"
+                    % MAX_BODY)
             return self.rfile.read(size)
         if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
             chunks = []
@@ -1044,7 +1551,9 @@ class Handler(BaseHTTPRequestHandler):
                     break
                 total += size
                 if total > MAX_BODY:
-                    break
+                    raise PayloadTooLargeError(
+                        "the request body is larger than the %d-byte limit"
+                        % MAX_BODY)
                 chunks.append(self.rfile.read(size))
                 self.rfile.read(2)
             return b"".join(chunks)
@@ -1075,54 +1584,91 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):  # noqa: N802 - fixed by BaseHTTPRequestHandler
         path = self.path.split("?")[0].rstrip("/") or "/"
+        if path in ("/v1/models", "/models"):
+            started = time.monotonic()
+            self._last_status = 0
+            try:
+                self._get_models()
+            finally:
+                METRICS.record(self._last_status,
+                               (time.monotonic() - started) * 1000)
+            return
         if path in ("/", "/health"):
             self._json(200, {"ok": True, "model": self.model,
                              "provider": self.profile.get("name", ""),
                              "upstream": self.upstream})
             return
-        if path in ("/v1/models", "/models"):
-            query = self.path.split("?", 1)[1] if "?" in self.path else ""
-            key = self._key()
-            if not key:
-                self._error(401, "no API key on the request")
-                return
-            url = upstream_url(self.upstream, "models")
-            if query:
-                url += "?" + query
-            probe_profile = dict(self.profile)
-            probe_profile["retries"] = self.probe_retries
-            try:
-                response = _request(url, key, profile=probe_profile)
-                raw = response.read()
-                response.close()
-            except UpstreamError as error:
-                self._error(error.status or 502, error.message)
-                return
-            try:
-                payload = json.loads(raw.decode("utf-8", "replace"))
-            except ValueError:
-                self._error(502, "the provider returned a non-JSON model list")
-                return
-            self._json(200, payload if isinstance(payload, dict) else
-                       {"data": payload})
+        if path == "/health/liveliness":
+            self._json(200, {"ok": True, "provider": self.profile.get("name", "")})
+            return
+        if path == "/health/ready":
+            ok, reason = self._upstream_ready()
+            if ok:
+                self._json(200, {"ok": True, "upstream": self.upstream,
+                                 "provider": self.profile.get("name", "")})
+            else:
+                self._json(503, {"ok": False, "upstream": self.upstream,
+                                 "provider": self.profile.get("name", ""),
+                                 "reason": reason})
+            return
+        if path == "/metrics":
+            self._json(200, METRICS.snapshot(
+                self.profile.get("name", ""), self.model, self.upstream))
             return
         self._error(404, "no route at %s" % self.path)
+
+    def _get_models(self) -> None:
+        query = self.path.split("?", 1)[1] if "?" in self.path else ""
+        key = self._key()
+        if not key:
+            self._error(401, "no API key on the request")
+            return
+        url = catalog_url(self.profile, self.upstream)
+        if query:
+            url += "?" + query
+        probe_profile = dict(self.profile)
+        probe_profile["retries"] = self.probe_retries
+        try:
+            response = _request(url, key, profile=probe_profile)
+            raw = response.read()
+            response.close()
+        except UpstreamError as error:
+            self._error(error.status or 502, error.message, error.headers)
+            return
+        try:
+            payload = json.loads(raw.decode("utf-8", "replace"))
+        except ValueError:
+            self._error(502, "the provider returned a non-JSON model list")
+            return
+        self._json(200, payload if isinstance(payload, dict) else
+                   {"data": payload})
 
     def do_POST(self):  # noqa: N802
         path = self.path.split("?")[0].rstrip("/")
         if path.endswith("/count_tokens"):
-            body = self._body_json()
+            try:
+                body = self._body_json()
+            except PayloadTooLargeError as error:
+                self._error(413, str(error))
+                return
             self._json(200, {"input_tokens": estimate_input_tokens(body)})
             return
         if not path.endswith("/messages"):
             self._error(404, "no route at %s" % self.path)
             return
+        started = time.monotonic()
+        self._last_status = 0
         self._messages()
+        METRICS.record(self._last_status, (time.monotonic() - started) * 1000)
 
     # ---- the Messages route ---------------------------------------------
 
     def _messages(self) -> None:
-        body = self._body_json()
+        try:
+            body = self._body_json()
+        except PayloadTooLargeError as error:
+            self._error(413, str(error))
+            return
         if not body:
             self._error(400, "empty or invalid JSON request body")
             return
@@ -1140,12 +1686,16 @@ class Handler(BaseHTTPRequestHandler):
         model = payload.get("model") or self.model
         stream = bool(body.get("stream"))
 
+        chat_path = self.profile.get("chat_path") or "chat/completions"
+        chat_url = (self.upstream.rstrip("/") + chat_path
+                    if str(chat_path).startswith("/")
+                    else upstream_url(self.upstream, chat_path))
         try:
-            response = _request(upstream_url(self.upstream, "chat/completions"),
+            response = _request(chat_url,
                                 key, payload, stream=stream,
                                 profile=self.profile)
         except UpstreamError as error:
-            self._error(error.status or 502, error.message)
+            self._error(error.status or 502, error.message, error.headers)
             return
 
         if not stream:
@@ -1181,13 +1731,15 @@ class Handler(BaseHTTPRequestHandler):
         raw_body = self._raw_body
         url = self.upstream.rstrip("/") + "/v1/messages"
         stream = bool(body.get("stream"))
-        status, result = forward_raw(
+        status, result, error_headers = forward_raw(
             url, self._key(), raw_body, self.headers, profile=self.profile,
             stream=stream)
         if status is not None:
-            self._error(status or 502, result)
+            self._error(status or 502, result, error_headers)
             return
         response = result
+        self._last_status = 200
+        relayed = relay_response_headers(response.headers)
         if not stream:
             try:
                 payload = response.read()
@@ -1195,8 +1747,12 @@ class Handler(BaseHTTPRequestHandler):
                 try: response.close()
                 except OSError: pass
             self.send_response(200)
+            for name, value in relayed.items():
+                if name.lower() != "content-type":
+                    self.send_header(name, value)
             self.send_header("Content-Type",
-                             response.headers.get("Content-Type")
+                             relayed.get("Content-Type")
+                             or response.headers.get("Content-Type")
                              or "application/json")
             self.send_header("Content-Length", str(len(payload)))
             self.end_headers()
@@ -1204,8 +1760,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         # Streaming: relay the provider's SSE exactly as it sends it.
         self.send_response(200)
+        for name, value in relayed.items():
+            if name.lower() != "content-type":
+                self.send_header(name, value)
         self.send_header("Content-Type",
-                         response.headers.get("Content-Type")
+                         relayed.get("Content-Type")
+                         or response.headers.get("Content-Type")
                          or "text/event-stream")
         self.send_header("Cache-Control", "no-cache")
         self.send_header("Connection", "close")
@@ -1225,6 +1785,7 @@ class Handler(BaseHTTPRequestHandler):
             except OSError: pass
 
     def _stream(self, response, model: str, request_body: dict = None) -> None:
+        self._last_status = 200
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-cache")
@@ -1299,10 +1860,14 @@ class Handler(BaseHTTPRequestHandler):
                         else:
                             index = ("anon", len(calls))
                     entry = calls.setdefault(
-                        index, {"id": "", "name": "", "arguments": ""})
+                        index, {"id": "", "name": "", "arguments": "",
+                                "extra_content": None})
                     call_id = call.get("id")
                     if isinstance(call_id, str) and call_id:
                         entry["id"] = call_id
+                        remember_thought_signature(call_id, call.get("extra_content"))
+                    if call.get("extra_content"):
+                        entry["extra_content"] = call.get("extra_content")
                     function = call.get("function") or {}
                     if isinstance(function, dict):
                         name = function.get("name")
@@ -1361,6 +1926,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not name:
                     continue
                 call_id = entry.get("id") or ("toolu_" + uuid.uuid4().hex[:24])
+                if entry.get("extra_content"):
+                    remember_thought_signature(call_id, entry.get("extra_content"))
                 args = _tool_input(entry.get("arguments") or "{}")
                 for chunk in tool_block(next_index + emitted, name, call_id, args):
                     write(chunk)
@@ -1416,12 +1983,28 @@ def _watch_parent(pid: int) -> None:
             pass
 
 
-def main(argv: list = None) -> int:
+def validate_upstream_url(url: str) -> None:
+    """Reject upstream bases that are not plain http(s) with a host.
+
+    A pasted credential or a file:// URL must not reach urllib, whose file
+    handler would read local files. Also refuses embedded userinfo, which
+    would put a password into every log line.
+    """
+    parsed = urllib.parse.urlsplit(url or "")
+    if parsed.scheme not in ("http", "https"):
+        raise SystemExit("zynu-claude-proxy: --upstream must be http or https")
+    if not parsed.hostname:
+        raise SystemExit("zynu-claude-proxy: --upstream needs a host")
+    if parsed.username or parsed.password:
+        raise SystemExit("zynu-claude-proxy: --upstream must not embed credentials")
+
+
+def main(argv: list = None, default_provider: str = "") -> int:
     parser = argparse.ArgumentParser(
         prog="zynu-claude-proxy",
         description="Translate Anthropic Messages to a provider's Chat "
                     "Completions API.")
-    parser.add_argument("--provider", default="",
+    parser.add_argument("--provider", default=default_provider,
                         help="provider profile: " + ", ".join(sorted(PROFILES)))
     parser.add_argument("--port", type=int, default=0,
                         help="port to bind (0 picks a free one)")
@@ -1444,12 +2027,30 @@ def main(argv: list = None) -> int:
                              "at once, not after a long backoff)")
     args = parser.parse_args(argv)
 
-    profile = profile_for(args.provider, args.upstream or DEFAULT_UPSTREAM)
+    if default_provider and args.provider != default_provider:
+        parser.error("this proxy is pinned to %s; refusing --provider %s"
+                     % (default_provider, args.provider or "(empty)"))
+    if args.provider and args.provider not in PROFILES:
+        parser.error("unknown provider %s; known providers: %s"
+                     % (args.provider, ", ".join(sorted(PROFILES))))
+
+    profile = profile_for(args.provider, args.upstream or "")
+    upstream = args.upstream or profile.get("upstream") or ""
+    if not upstream:
+        parser.error("--upstream is required when no provider profile is selected")
+    validate_upstream_url(upstream)
+    active_key = args.provider or provider_for_host(
+        urlsplit(upstream).hostname or "")
+    owner = provider_for_host(urlsplit(upstream).hostname or "")
+    if owner and owner != active_key:
+        parser.error("--upstream %s belongs to %s; this proxy is for %s"
+                     % (upstream, PROFILES[owner].get("name", owner),
+                        profile.get("name", active_key or "the generic profile")))
     ACTIVE_PROFILE.clear()
     ACTIVE_PROFILE.update(profile)
     Handler.profile = profile
     Handler.model = args.model or profile.get("default_model") or DEFAULT_MODEL
-    Handler.upstream = (args.upstream or DEFAULT_UPSTREAM).rstrip("/")
+    Handler.upstream = upstream.rstrip("/")
     Handler.max_output = max(0, args.max_output)
     Handler.probe_retries = max(0, args.probe_retries)
 

@@ -5,14 +5,14 @@
 <p><strong>Claude Code, pointed at any provider. By Zynu.</strong></p>
 
 <p>Same flags, same subcommands, same interactive UI as <code>claude</code>.<br>
-It talks to Numes, NVIDIA, Groq, Logfare and the rest instead of Anthropic.</p>
+It talks to Numes, NVIDIA, Groq, CanTrust, Gemini, W&B and the rest instead of Anthropic.</p>
 
 <p>
 <a href="https://github.com/izynu"><img alt="Zynu on GitHub" src="https://img.shields.io/badge/github-izynu-161b22?style=flat-square&logo=github"></a>
 <a href="https://izynu.github.io/Zynu-Claude/"><img alt="Website" src="https://img.shields.io/badge/website-live-2ea043?style=flat-square"></a>
 <a href="https://github.com/izynu/Zynu-Claude/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/izynu/Zynu-Claude?style=flat-square&color=2ea043"></a>
 <a href="#install"><img alt="Platforms" src="https://img.shields.io/badge/platform-linux%20%7C%20macos%20%7C%20windows-555?style=flat-square"></a>
-<a href="#providers"><img alt="Providers" src="https://img.shields.io/badge/providers-nine-555?style=flat-square"></a>
+<a href="#providers"><img alt="Providers" src="https://img.shields.io/badge/providers-twenty--two-555?style=flat-square"></a>
 <a href="#bundled-skills"><img alt="Skills" src="https://img.shields.io/badge/skills-ten-555?style=flat-square"></a>
 <a href="#two-browser-engines"><img alt="Browsers" src="https://img.shields.io/badge/browsers-two-555?style=flat-square"></a>
 </p>
@@ -54,8 +54,8 @@ errors, so the session sees a reply rather than a wall.
 
 | Provider | Kind | What the proxy does |
 |---|---|---|
-| Numes, NVIDIA, Groq | OpenAI | Translates messages, tools and streaming |
-| Logfare, Coarena, TokenHarbor, OpenRouter, Kenari, Crowllm | Native | Passes through, absorbs rate limits |
+| Numes, NVIDIA, Groq, CanTrust, Inferway, Gemini, W&B, DeepAI, TokenRouter | OpenAI | Translates messages, tools and streaming |
+| Logfare, Coarena, TokenHarbor, OpenRouter, Kenari, Crowllm, UnoRouter, TokenReply, LiteRouter, BeatAPI, AIHubMix, APInex, Sandbase | Native | Passes through, absorbs rate limits |
 
 There is no system-wide daemon, no config file and no shell-profile mutation. The proxy
 is a child of the wrapper, listens on loopback only, and is killed when `claude` exits. A
@@ -90,9 +90,12 @@ whatever palette the terminal already has. Override the theme per run with
 
 ## Providers
 
-Pick one from the menu when you run `zynu-claude`, or pin one with its shim.
+Pick one from the menu when you run `zynu-claude`, or pin one with its own
+wrapper. Every provider has its own wrapper in `scripts/wrappers/zynu-<provider>`
+and its own pinned proxy launcher in `scripts/proxies/zynu-<provider>-proxy`;
+both install beside `zynu-claude` in `~/.local/bin`.
 
-| Provider | Kind | Key variable | Shim |
+| Provider | Kind | Key variable | Wrapper |
 |---|---|---|---|
 | Numes | OpenAI (proxy) | `NUMES_API_KEY` | `zynu-numes` |
 | NVIDIA | OpenAI (proxy) | `NVIDIA_API_KEY` | `zynu-nvidia` |
@@ -103,20 +106,45 @@ Pick one from the menu when you run `zynu-claude`, or pin one with its shim.
 | Kenari | native Anthropic | `KENARI_API_KEY` | `zynu-kenari` |
 | Crowllm | native Anthropic | `CROWLLM_API_KEY` | `zynu-crowllm` |
 | Logfare | native Anthropic | `LOGFARE_API_KEY` | `zynu-logfare` |
+| CanTrust | OpenAI (proxy) | `CANTRUST_API_KEY` | `zynu-cantrust` |
+| UnoRouter | native Anthropic | `UNOROUTER_API_KEY` | `zynu-unorouter` |
+| TokenReply | native Anthropic | `TOKENREPLY_API_KEY` | `zynu-tokenreply` |
+| Inferway | OpenAI (proxy) | `INFERWAY_API_KEY` | `zynu-inferway` |
+| Gemini | OpenAI (proxy) | `GEMINI_API_KEY` | `zynu-gemini` |
+| W&B Inference | OpenAI (proxy) | `WANDB_API_KEY` | `zynu-wandb` |
+| DeepAI | OpenAI (proxy) | `DEEPAI_API_KEY` | `zynu-deepai` |
+| TokenRouter | OpenAI (proxy) | `TOKENROUTER_API_KEY` | `zynu-tokenrouter` |
+| LiteRouter | native Anthropic | `LITEROUTER_API_KEY` | `zynu-literouter` |
+| BeatAPI | native Anthropic | `BEATAPI_API_KEY` | `zynu-beatapi` |
+| AIHubMix | native Anthropic | `AIHUBMIX_API_KEY` | `zynu-aihubmix` |
+| APInex | native Anthropic | `APINEX_API_KEY` | `zynu-apinex` |
+| Sandbase | native Anthropic | `SANDBASE_API_KEY` | `zynu-sandbase` |
 
 Keys go in one file, `~/.config/zynu-claude/api-keys.env` (mode 600), or the
-provider's conventional variable can be exported. A key typed at the prompt is
-cached per provider in `~/.local/share/zynu-claude/<provider>.key`.
+provider's conventional variable can be exported. Only the selected provider's
+variable is read from that file, and no provider key variable reaches the
+`claude` session or the tools it runs. A key typed at the prompt is cached per
+provider in `~/.local/share/zynu-claude/<provider>.key`. Where a key has a
+prefix only one provider issues (`sk-numes-`, `coa_`, `gsk_`, `ctai_`, and
+others), that prefix selects the provider even without a wrapper.
 
 ### Free-only, and providers with no free tier
 
 `f` in the model picker toggles **free-only** (models priced $0 in and $0 out).
-That preference is remembered across launches *and across providers*. Coarena and
-Groq publish priced catalogs with no free ids, so with free-only on the list comes
-up empty, the wrapper then names the cheapest model and its price and asks
-`start a session on the paid catalogue for THIS run only?`. Answering `y` proceeds
-without changing the saved setting; anything else exits and you can pick another
-provider. Nothing is billed without that confirmation.
+That preference is remembered across launches per provider. Each provider also
+keeps its own remembered model and picker settings, so switching providers does
+not carry one provider's choices or key into another.
+
+Coarena and Groq publish priced catalogs with no free ids, so with free-only on
+the list comes up empty, the wrapper then names the cheapest model and its price
+and asks `start a session on the paid catalogue for THIS run only?`. Answering `y`
+proceeds without changing the saved setting; anything else exits and you can pick
+another provider. Nothing is billed without that confirmation.
+
+NVIDIA, Gemini and W&B publish no per-token prices. Free-only cannot be decided
+there, so the wrapper lifts the filter for that run, says so, and shows the full
+catalog; the saved setting is unchanged. Pricing for those providers lives in
+your account with them.
 
 ## Numes
 
@@ -202,8 +230,9 @@ model in the catalogue** under its real name, for that session only.
 
 **6. The local proxy starts on a free loopback port.**
 
-It is
-[`scripts/zynu-claude-proxy`](scripts/zynu-claude-proxy), a stdlib-only Python
+It is each provider's own launcher
+[`scripts/proxies/zynu-<provider>-proxy`](scripts/proxies), which loads the shared
+engine [`scripts/zynu-claude-proxy`](scripts/zynu-claude-proxy), a stdlib-only Python
 program. It translates system prompts, user/assistant turns, images, `tool_use` /
 `tool_result` blocks, tool schemas, `tool_choice`, `max_tokens`, sampling parameters and
 streaming SSE. Tool calls are native: the providers support them, so there is no
@@ -274,7 +303,7 @@ enough**:
 | `behavesAs` on the `modelPicker` row | the warning, and the client-side handling (prompt profile, capability and effort defaults) | the window, it inherits the borrowed model's 200k |
 | `CLAUDE_CODE_AUTO_COMPACT_WINDOW` | the window Claude Code actually plans against | the warning |
 
-So the wrapper does both. Every row gets `"behavesAs": "claude-sonnet-4-5"`, a stable
+So the wrapper does both. Every row gets `"behavesAs": "claude-sonnet-5"`, a stable
 id, and the closest match for a general tool-calling model, and
 `CLAUDE_CODE_AUTO_COMPACT_WINDOW` is set to the **catalog's own `context_length`** for
 the model you picked, not to a number hardcoded in the wrapper. If a provider changes a
@@ -306,22 +335,28 @@ and `$0` out. For heavier agentic work, `/model` to `anthropic/claude-sonnet-5.5
 
 ### Keys from other providers are refused
 
-A key from a provider this key cannot belong to cannot work, and sending it to the
-provider would read as "your key is broken". The wrapper names the real reason instead:
+A key whose prefix belongs to another provider cannot work here, and sending it to
+this provider would read as "your key is broken". The wrapper names the key's
+provider and the wrapper to use instead:
 
 | Situation | What happens |
 |---|---|
-| `ZYNU_CLAUDE_API_KEY` holds a `coa_…` key | refused, that is a Coarena key, not a Numes one |
-| `ZYNU_CLAUDE_API_KEY` holds a `lfa_…` key | refused, that is a Logfare app ID, not an API key |
-| `ZYNU_CLAUDE_BASE_URL` names an unsupported route | refused, with the reason |
+| `ZYNU_CLAUDE_API_KEY` holds a `coa_…` key while another provider is selected | refused, names Coarena and `zynu-coarena` |
+| `ZYNU_CLAUDE_API_KEY` holds an `lfa_…` key | refused, that is a Logfare app ID, not an API key |
+| `ZYNU_CLAUDE_BASE_URL` names another provider's host | refused, names that provider |
+| `ZYNU_CLAUDE_BASE_URL` is a custom host with no pinned provider | refused, asks for `ZYNU_CLAUDE_PROVIDER` or a wrapper |
 | No key anywhere, terminal available | prompts once, then caches it |
 | No key anywhere, no terminal | exits 2 and names `NUMES_API_KEY` |
 
+A key with no unique prefix (a plain `sk-…` key) cannot be attributed from its
+shape alone; it is used for the selected provider. Pick that provider with its
+wrapper or `ZYNU_CLAUDE_PROVIDER` when it is not Numes.
+
 ### The translation proxy
 
-`zynu-claude` is self-contained. The provider directory's `zynu-claude-proxy` is the
-only external process it needs, it ships in the repo, and the installer puts it beside
-the wrapper. There is no separate gateway, no extra pip install, and no config file
+`zynu-claude` is self-contained. The shared `zynu-claude-proxy` engine and each
+provider's pinned `zynu-<provider>-proxy` launcher are the only external processes
+it needs, they ship in the repo, and the installer puts them beside the wrapper. There is no separate gateway, no extra pip install, and no config file
 outside the repo: the wrapper owns every route it uses.
 
 ---
@@ -348,8 +383,10 @@ that spans phases uses the whole set:
 
 The security skills are built from trimstray/the-book-of-secret-knowledge and
 cloudflare/security-audit-skill (both MIT), credited in `THIRD-PARTY-NOTICES.md`.
-`install.sh` installs them; `--no-skills` skips them; `uninstall.sh` removes them
-by name.
+`install.sh` asks whether to install them when it runs in a terminal: Enter or `y`
+installs them, `n` skips them. A non-interactive install installs them by default.
+`--skills` forces the install, `--no-skills` skips them, and `uninstall.sh` removes
+them by name.
 
 ---
 
@@ -402,8 +439,8 @@ proxy, records the checkout for auto-update, and leaves everything else alone. R
 
 | Installer | Platform | What it sets up | Run it with |
 |---|---|---|---|
-| `install.sh` | Linux · macOS · WSL | the `zynu-claude` command, its proxy and its per-provider shims | `./install.sh` |
-| `windows\win-install.bat` | Windows | the same command, proxy and shims | `win-install.bat` |
+| `install.sh` | Linux · macOS · WSL | the `zynu-claude` command, its shared proxy engine, and each provider's own wrapper and proxy launcher | `./install.sh` |
+| `windows\win-install.bat` | Windows | the `zynu-claude` command and its proxy, routing to Numes; the provider menu and per-provider wrappers come from `install.sh` (Linux, macOS, WSL) | `win-install.bat` |
 
 > **On Windows, `win-install.bat` is the entry point**, it forwards every flag to
 > `win-install.ps1`, which holds the logic. It is a `.bat` so it can be double-clicked
@@ -454,8 +491,9 @@ directory to `PATH`.)
 | Path | Purpose |
 |---|---|
 | `~/.local/bin/zynu-claude` | the command |
-| `~/.local/bin/zynu-claude-proxy` | the per-session proxy: translates for OpenAI providers, passes through for native ones, absorbs rate limits |
-| `~/.local/bin/zynu-<provider>` | one shim per provider, so a session can skip the menu |
+| `~/.local/bin/zynu-claude-proxy` | the shared proxy engine (used by every provider's launcher) |
+| `~/.local/bin/zynu-<provider>` | one wrapper per provider: pins the provider and its own proxy, skips the menu |
+| `~/.local/bin/zynu-<provider>-proxy` | one pinned proxy launcher per provider: serves only that provider's profile and refuses another |
 | `~/.local/bin/zynu-claude-update.sh` | background self-updater (also runnable by hand) |
 | `~/.local/share/zynu-claude/<provider>.key` | your provider key, cached after the first prompt (mode 600) |
 | `~/.local/share/zynu-claude/claude-settings.json` | the `modelPicker` file that puts the whole catalogue in `/model` (mode 600) |
@@ -477,9 +515,14 @@ Anything it would overwrite is backed up first, under
 ./install.sh --uninstall    remove what the installer created
 ./install.sh --force        overwrite files you have hand-edited (still backs up)
 ./install.sh --no-rc        don't touch ~/.bashrc
+./install.sh --skills       install the Claude Code skills without asking
 ./install.sh --no-skills    don't install the Claude Code skills
 ./install.sh --theme        also write the Zynu pink/purple palette into your terminal
 ```
+
+In a terminal the installer asks `[Y/n]` before installing the bundled skills.
+With no terminal (CI, piped install) the skills install by default unless
+`--no-skills` is passed.
 
 Re-running `install.sh` is safe and idempotent: it compares file contents and skips
 anything already up to date.
@@ -500,7 +543,7 @@ Two scripts beside the installer handle the rest of the lifecycle:
 
 `update.sh` is the manual counterpart to the background self-updater. It fast-forwards
 only, leaves a dirty or diverged checkout alone, and re-installs from the updated code.
-`uninstall.sh` removes the command, the proxy, the shims, the bundled skills (by name,
+`uninstall.sh` removes the command, the proxy engine, provider wrappers and proxy launchers, the bundled skills (by name,
 so a skill you installed yourself stays), the state directory and the shell PATH block.
 An edited file is reported and left in place unless you pass `--force`.
 
@@ -556,9 +599,10 @@ updated, already current, dirty, diverged, fetch failed, is a line there.
 Windows gets its own installer under `windows/`. It is **native**, no WSL, no Git Bash,
 no Node, and no Administrator rights.
 
-`zynu-claude` routes to the same providers here too. The same Python translation proxy is
-installed beside the wrapper (`zynu-claude-proxy.py`), so **Python 3.8+ is
-required**.
+On Windows, `zynu-claude` routes to **Numes** only. The same Python translation proxy
+is installed beside the wrapper (`zynu-claude-proxy.py`), so **Python 3.8+ is
+required**. The provider menu and the per-provider wrappers (`zynu-<provider>` and
+`zynu-<provider>-proxy`) are installed by `install.sh` on Linux, macOS and WSL.
 
 It installs the same `zynu-claude` command you get on Linux, into
 `%USERPROFILE%\.local\bin`:
@@ -607,7 +651,8 @@ Claude Code on Windows needs **no** WSL, Node, or Administrator rights. It insta
 `%USERPROFILE%\.local\bin\claude.exe`. [Git for Windows](https://git-scm.com/downloads/win)
 is optional, Claude Code only needs it for its Bash tool.
 
-`install.sh` at the repo root remains the Linux/macOS/WSL installer and is unchanged.
+`install.sh` at the repo root is the Linux/macOS/WSL installer; it installs the
+provider menu and all twenty-two per-provider wrappers and proxy launchers.
 
 ---
 
@@ -620,7 +665,7 @@ through environment variables:
 |---|---|---|
 | `ZYNU_CLAUDE_API_KEY` | (unset) | your key; skips the prompt and is never cached (`NUMES_API_KEY` works too) |
 | `ZYNU_CLAUDE_MODEL` | `deepseek/deepseek-v4.1-flash` | pin a model id to skip the picker |
-| `ZYNU_CLAUDE_BASE_URL` | `https://api.numes.ai/api/v1` | the API root; naming an old provider is refused |
+| `ZYNU_CLAUDE_BASE_URL` | provider root | the API root; another provider's host is refused |
 | `ZYNU_CLAUDE_BIN` | `claude` on `PATH` | which claude to run |
 | `ZYNU_CLAUDE_STATE_DIR` | `~/.local/share/zynu-claude` | cached key, last pick and the settings file |
 | `ZYNU_CLAUDE_NO_PICKER` | `0` | set to `1` to leave `/model` alone (and stop passing `--settings`) |
@@ -630,10 +675,22 @@ through environment variables:
 | `ZYNU_CLAUDE_PROXY_BIN` | beside the wrapper | the translation proxy to run |
 | `ZYNU_CLAUDE_PYTHON` | `python3`/`python` | the interpreter for the proxy |
 
-`zynu-claude` also sets two variables for the `claude` process it starts, both derived
-from the catalog rather than hardcoded: `CLAUDE_CODE_AUTO_COMPACT_WINDOW` (the model's
-real `context_length`, clamped to Claude Code's 1M ceiling) and, inside the settings
-file, `behavesAs` on each row. See
+`zynu-claude` also sets these variables for the `claude` process it starts, all derived
+from the catalog rather than hardcoded:
+
+- `CLAUDE_CODE_AUTO_COMPACT_WINDOW` - the model's real `context_length`, clamped to
+  Claude Code's 1M ceiling.
+- `CLAUDE_CODE_MAX_OUTPUT_TOKENS` - the model's catalog output ceiling (capped at 32768,
+  floored at 4096; override with `ZYNU_CLAUDE_MAX_OUTPUT_TOKENS`).
+- `CLAUDE_CODE_DISABLE_1M_CONTEXT=1` when the model's context is below 1M.
+- `ANTHROPIC_DEFAULT_FABLE_MODEL` and `CLAUDE_CODE_SUBAGENT_MODEL` - pinned to the same
+  model as every other tier, so background and subagent calls never reach a provider's
+  default model.
+- `behavesAs` on each `modelPicker` row in the settings file.
+
+Two further knobs are optional: `ZYNU_CLAUDE_MAX_OUTPUT_TOKENS` overrides the output
+ceiling, and `ZYNU_CLAUDE_THINKING_TOKENS` sets `MAX_THINKING_TOKENS` when exported
+(unset or `0` leaves thinking tokens alone). See
 [the context window](#the-context-window-and-why-it-needs-two-settings).
 
 Scripted use, no prompts at all:
@@ -667,10 +724,16 @@ Numes is OpenAI-compatible; Claude Code is Anthropic-only. The translation layer
 Python. Install Python 3.8+ (`sudo apt install python3`, `sudo pacman -S python`,
 `sudo dnf install python3`), or set `ZYNU_CLAUDE_PYTHON`.
 
-**`that is a Coarena key (coa_…)` / `that is a Logfare app ID (lfa_…)`.**
-`ZYNU_CLAUDE_API_KEY` (or the cached key) holds a key of the wrong shape for the route it
-would be sent to. It cannot work there, so it is refused rather than sent and reported as
-a bad key. Use the provider's own variable (see [Providers](#providers)).
+**`that is a Coarena key, not a Groq one.` / `that is a Logfare app ID (lfa_…)`.**
+`ZYNU_CLAUDE_API_KEY` (or the cached key) holds a key whose prefix belongs to another
+provider. It cannot work here, so it is refused rather than sent and reported as a bad
+key. Use the wrapper named in the message, or that provider's own variable (see
+[Providers](#providers)).
+
+**`ZYNU_CLAUDE_BASE_URL names the Numes route, but this run is set to Groq.`**
+An override may point at the selected provider's own host, or at a custom host when
+`ZYNU_CLAUDE_PROVIDER` or a provider wrapper has pinned the provider. Naming another
+provider's host is refused so a key is never sent to the wrong upstream.
 
 **`Numes rejected ZYNU_CLAUDE_API_KEY (HTTP 401)` / `Rotate it at …`.**
 The key is wrong, revoked, or belongs to a different Numes deployment. Create a new one
@@ -764,6 +827,20 @@ works. `scripts/zynu-claude-proxy` must translate messages, tools, tool results,
 streaming SSE, errors and usage. The unit/integration tests in
 `tests/test-proxy-engine.py` cover each direction; run them directly with
 `python3 tests/test-proxy-engine.py`.
+
+**The proxy fails fast and tells the truth.** A 402, or a 429 whose body says the
+account is out of quota, is returned immediately instead of being retried as a transient
+rate limit; `Retry-After` and millisecond `Retry-After-Ms` headers from the provider are
+parsed (including sub-second waits) and relayed to Claude Code on errors. A request body
+over 32 MiB is rejected with HTTP 413 rather than silently looking empty. `tool_choice`
+`{"type":"none"}` is translated to OpenAI's `"none"`. Native passthrough forwards
+`anthropic-beta` and relays safe rate-limit/request-id response headers without copying
+credentials. Upstream URLs are validated as plain `http(s)` with a host and no embedded
+userinfo before the proxy starts.
+
+The proxy exposes `GET /health` (and `/health/liveliness`), `GET /health/ready` (a TCP
+probe of the upstream host) and `GET /metrics` (request/error/retry counters for that
+provider's proxy process).
 
 **Tool calls are native.** The OpenAI-compatible providers support `tools` and emit
 `tool_calls`, so the proxy must not fall back to prompt-emulated tool markup. Claude Code

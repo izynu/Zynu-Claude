@@ -25,9 +25,9 @@
 
   <section class="section">
     <h2>Providers</h2>
-    <p class="lead">One shim per provider skips the menu. A key goes in the provider's own variable, or in the shared key file.</p>
+    <p class="lead">One wrapper per provider skips the menu, and every provider has its own proxy launcher. A key goes in the provider's own variable, or in the shared key file.</p>
     <table class="table-full">
-      <thead><tr><th>Provider</th><th>Key variable</th><th>Shim</th><th>Kind</th></tr></thead>
+      <thead><tr><th>Provider</th><th>Key variable</th><th>Wrapper</th><th>Kind</th></tr></thead>
       <tbody>
         <tr><td>Numes</td><td><code>NUMES_API_KEY</code></td><td><code>zynu-numes</code></td><td>OpenAI</td></tr>
         <tr><td>NVIDIA</td><td><code>NVIDIA_API_KEY</code></td><td><code>zynu-nvidia</code></td><td>OpenAI</td></tr>
@@ -38,6 +38,19 @@
         <tr><td>Kenari</td><td><code>KENARI_API_KEY</code></td><td><code>zynu-kenari</code></td><td>Native</td></tr>
         <tr><td>Crowllm</td><td><code>CROWLLM_API_KEY</code></td><td><code>zynu-crowllm</code></td><td>Native</td></tr>
         <tr><td>Logfare</td><td><code>LOGFARE_API_KEY</code></td><td><code>zynu-logfare</code></td><td>Native</td></tr>
+        <tr><td>CanTrust</td><td><code>CANTRUST_API_KEY</code></td><td><code>zynu-cantrust</code></td><td>OpenAI</td></tr>
+        <tr><td>UnoRouter</td><td><code>UNOROUTER_API_KEY</code></td><td><code>zynu-unorouter</code></td><td>Native</td></tr>
+        <tr><td>TokenReply</td><td><code>TOKENREPLY_API_KEY</code></td><td><code>zynu-tokenreply</code></td><td>Native</td></tr>
+        <tr><td>Inferway</td><td><code>INFERWAY_API_KEY</code></td><td><code>zynu-inferway</code></td><td>OpenAI</td></tr>
+        <tr><td>Gemini</td><td><code>GEMINI_API_KEY</code></td><td><code>zynu-gemini</code></td><td>OpenAI</td></tr>
+        <tr><td>W&amp;B Inference</td><td><code>WANDB_API_KEY</code></td><td><code>zynu-wandb</code></td><td>OpenAI</td></tr>
+        <tr><td>DeepAI</td><td><code>DEEPAI_API_KEY</code></td><td><code>zynu-deepai</code></td><td>OpenAI</td></tr>
+        <tr><td>TokenRouter</td><td><code>TOKENROUTER_API_KEY</code></td><td><code>zynu-tokenrouter</code></td><td>OpenAI</td></tr>
+        <tr><td>LiteRouter</td><td><code>LITEROUTER_API_KEY</code></td><td><code>zynu-literouter</code></td><td>Native</td></tr>
+        <tr><td>BeatAPI</td><td><code>BEATAPI_API_KEY</code></td><td><code>zynu-beatapi</code></td><td>Native</td></tr>
+        <tr><td>AIHubMix</td><td><code>AIHUBMIX_API_KEY</code></td><td><code>zynu-aihubmix</code></td><td>Native</td></tr>
+        <tr><td>APInex</td><td><code>APINEX_API_KEY</code></td><td><code>zynu-apinex</code></td><td>Native</td></tr>
+        <tr><td>Sandbase</td><td><code>SANDBASE_API_KEY</code></td><td><code>zynu-sandbase</code></td><td>Native</td></tr>
       </tbody>
     </table>
   </section>
@@ -50,7 +63,7 @@
       <tbody>
         <tr><td><code>ZYNU_CLAUDE_API_KEY</code></td><td>unset</td><td>Key to use; skips the prompt, never cached</td></tr>
         <tr><td><code>ZYNU_CLAUDE_MODEL</code></td><td>provider default</td><td>Pin a model id; skips the picker</td></tr>
-        <tr><td><code>ZYNU_CLAUDE_BASE_URL</code></td><td>provider root</td><td>Override the API root</td></tr>
+        <tr><td><code>ZYNU_CLAUDE_BASE_URL</code></td><td>provider root</td><td>Override the API root; another provider's host is refused</td></tr>
         <tr><td><code>ZYNU_CLAUDE_NO_PICKER</code></td><td><code>0</code></td><td>Set to <code>1</code> to leave <code>/model</code> alone</td></tr>
         <tr><td><code>ZYNU_CLAUDE_NO_UPDATE</code></td><td><code>0</code></td><td>Set to <code>1</code> to never auto-update</td></tr>
         <tr><td><code>ZYNU_CLAUDE_FREE_ONLY</code></td><td><code>0</code></td><td>Set to <code>1</code> to offer only free models</td></tr>
@@ -81,7 +94,7 @@
       </div>
       <div class="panel">
         <h3>A key is refused</h3>
-        <p>The key is the wrong shape for that route. The message names the provider it belongs to; use that provider's shim.</p>
+        <p>The key belongs to another provider, or the base URL names another provider's host. The message names the provider and its wrapper; use that wrapper.</p>
       </div>
       <div class="panel">
         <h3>Windows: script not signed</h3>

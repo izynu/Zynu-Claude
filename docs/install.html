@@ -49,8 +49,8 @@ cd zynu-claude
       <div class="panel">
         <h3>What it puts down</h3>
         <dl class="kv">
-          <dt><code>~/.local/bin</code></dt><dd>the command, the proxy, the shims, browse</dd>
-          <dt><code>~/.claude/skills</code></dt><dd>the ten bundled skills</dd>
+          <dt><code>~/.local/bin</code></dt><dd>the command, the proxy engine, each provider wrapper and proxy launcher, browse</dd>
+          <dt><code>~/.claude/skills</code></dt><dd>the ten bundled skills (the installer asks yes or no; Enter or y installs, n skips)</dd>
           <dt><code>~/.local/share/zynu-claude</code></dt><dd>keys, logs, last pick</dd>
         </dl>
       </div>
@@ -65,7 +65,7 @@ cd zynu-claude
         <pre><code>git clone https://github.com/izynu/Zynu-Claude zynu-claude
 cd zynu-claude\windows
 win-install.bat</code></pre>
-        <p>Native PowerShell. No WSL and no Administrator rights.</p>
+        <p>Native PowerShell. No WSL and no Administrator rights. The Windows <code>zynu-claude</code> routes to Numes only; the provider menu and per-provider wrappers are installed by <code>install.sh</code> on Linux, macOS and WSL.</p>
       </div>
       <div class="panel">
         <h3>If the policy blocks a script</h3>
@@ -87,7 +87,7 @@ win-install.bat</code></pre>
         <h3>Remove</h3>
         <pre><code>./uninstall.sh
 ./uninstall.sh --keep-keys</code></pre>
-        <p>Removes the command, proxy, shims, skills by name, state directory and the shell PATH block. A file you edited is reported and left unless you pass <code>--force</code>.</p>
+        <p>Removes the command, proxy engine, provider wrappers and proxy launchers, skills by name, state directory and the shell PATH block. A file you edited is reported and left unless you pass <code>--force</code>.</p>
       </div>
     </div>
   </section>

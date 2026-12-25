@@ -12,9 +12,24 @@ done
 printf 'BASE_URL=%s\n' "${ANTHROPIC_BASE_URL:-}"
 printf 'MODEL=%s\n' "${ANTHROPIC_MODEL:-}"
 printf 'TOKEN_SET=%s\n' "${ANTHROPIC_AUTH_TOKEN:+yes}"
+printf 'TOKEN_HEAD=<%s>\n' "${ANTHROPIC_AUTH_TOKEN:0:10}"
 printf 'APIKEY=<%s>\n' "${ANTHROPIC_API_KEY:-}"
+printf 'PROVKEYS=<%s>\n' "$(
+  for _v in NUMES_API_KEY NVIDIA_API_KEY GROQ_API_KEY DEEPAI_API_KEY \
+            OPENROUTER_API_KEY SANDBASE_API_KEY ZYNU_CLAUDE_API_KEY; do
+    [[ -n "${!_v:-}" ]] && printf '%s ' "$_v"
+  done
+)"
+printf 'ZYNUVARS=<%s>\n' "$(
+  compgen -e 2>/dev/null | grep '^ZYNU_CLAUDE_' | sort | tr '\n' ' '
+)"
 printf 'UNRELATED=%s\n' "${ZYNU_TEST_UNRELATED:-}"
 printf 'TIERS=%s|%s|%s|%s\n' \
   "${ANTHROPIC_SMALL_FAST_MODEL:-}" "${ANTHROPIC_DEFAULT_HAIKU_MODEL:-}" \
   "${ANTHROPIC_DEFAULT_SONNET_MODEL:-}" "${ANTHROPIC_DEFAULT_OPUS_MODEL:-}"
 printf 'WINDOW=%s\n' "${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-}"
+printf 'FABLE=%s\n' "${ANTHROPIC_DEFAULT_FABLE_MODEL:-}"
+printf 'SUBAGENT=%s\n' "${CLAUDE_CODE_SUBAGENT_MODEL:-}"
+printf 'OUTPUT_CAP=%s\n' "${CLAUDE_CODE_MAX_OUTPUT_TOKENS:-}"
+printf 'NO_1M=%s\n' "${CLAUDE_CODE_DISABLE_1M_CONTEXT:-}"
+printf 'THINKING=%s\n' "${MAX_THINKING_TOKENS:-}"

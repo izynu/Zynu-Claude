@@ -541,7 +541,7 @@ Set-Content -LiteralPath $LastModel -Value $Model -Encoding ASCII
 # the 1M assumption return. It borrows client-side handling without changing
 # the id sent to Numes; the real window comes from
 # CLAUDE_CODE_AUTO_COMPACT_WINDOW below.
-$BehavesAs = 'claude-sonnet-4-5'
+$BehavesAs = 'claude-sonnet-5'
 $settingsWritten = $false
 if ($env:ZYNU_CLAUDE_NO_PICKER -ne '1') {
   $options = @()

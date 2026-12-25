@@ -540,12 +540,22 @@ assert_contains "PATH persisted to environment.d" "$SBX/.local/bin" \
 assert_contains "bashrc marker block added" "# >>> zynu-claude >>>" \
   "$(cat "$SBX/.bashrc" 2>/dev/null)"
 
-# Every provider entry point the wrapper offers must be installed beside it, or
-# `zynu-groq` and friends would be a command the README names but the machine
-# does not have.
+# Every provider wrapper and every provider's own proxy must be installed
+# beside the runner, or `zynu-groq` and friends would be a command the README
+# names but the machine does not have, and a wrapper could not find its proxy.
 n="$(ls "$SBX/.local/bin"/zynu-* 2>/dev/null | grep -vc 'zynu-claude')"
-[[ "$n" -ge 8 ]] && pass "per-provider entry points installed ($n)" \
-  || fail "per-provider entry points installed" "expected at least 8, found $n"
+[[ "$n" -ge 8 ]] && pass "per-provider wrapper and proxy files installed ($n)" \
+  || fail "per-provider wrapper and proxy files installed" "expected at least 8, found $n"
+
+missing_pair=""
+for p in numes nvidia coarena tokenharbor openrouter kenari crowllm logfare groq \
+         cantrust unorouter tokenreply inferway gemini wandb deepai tokenrouter \
+         literouter beatapi aihubmix apinex sandbase; do
+  [[ -x "$SBX/.local/bin/zynu-$p" ]] || missing_pair+=" zynu-$p"
+  [[ -x "$SBX/.local/bin/zynu-$p-proxy" ]] || missing_pair+=" zynu-$p-proxy"
+done
+[[ -z "$missing_pair" ]] && pass "every provider has its own wrapper and proxy installed" \
+  || fail "every provider has its own wrapper and proxy installed" "missing:$missing_pair"
 
 section "idempotency"
 
@@ -555,6 +565,70 @@ n="$(sbx_install --dry-run 2>&1 | grep -c 'would: install')"
 assert_eq "dry-run after install performs 0 installs" "0" "$n"
 n="$(grep -c 'zynu-claude' "$SBX/.bashrc")"
 assert_eq "bashrc marker not duplicated" "3" "$n"
+
+section "the skills install choice"
+
+# The installer asks yes or no before copying the bundled skills into
+# Claude Code's directory. Exercise all paths in throwaway HOMEs so the shared
+# sandbox is not disturbed: interactive yes/no/Enter, --no-skills, --skills,
+# and the non-interactive default. Interactive runs use a PTY, which also
+# triggers the claude and bladebro prompts, so a stub PATH answers those with
+# a cached claude binary, no npm, and a stub curl that fails downloads.
+ASK_BIN="$SBX/askbin"
+mkdir -p "$ASK_BIN"
+ln -sf "$STUB" "$ASK_BIN/claude"
+cat > "$ASK_BIN/curl" <<'EOF'
+#!/usr/bin/env bash
+printf '000'; exit 0
+EOF
+chmod +x "$ASK_BIN/curl"
+
+skills_pty() {   # skills_pty <home> <input>
+  local home="$1" input="$2"
+  printf '%s' "$input" | env -i HOME="$home" PATH="$ASK_BIN:/usr/bin:/bin" TERM=dumb \
+    script -qec "bash \"$REPO/install.sh\"" /dev/null >/dev/null 2>&1
+}
+
+if command -v script >/dev/null 2>&1; then
+  shome="$(mktemp -d "$SBX/skillsask-XXXXXX")"
+  skills_pty "$shome" $'y\ny\n'
+  n="$(find "$shome/.claude/skills" -name SKILL.md 2>/dev/null | wc -l)"
+  (( n >= 10 )) && pass "interactive answer y installs the bundled skills ($n)" \
+    || fail "interactive answer y installs the bundled skills" "found $n SKILL.md"
+
+  shome="$(mktemp -d "$SBX/skillsaskno-XXXXXX")"
+  skills_pty "$shome" $'n\ny\n'
+  [[ ! -d "$shome/.claude/skills" ]] && pass "interactive answer n skips the bundled skills" \
+    || fail "interactive answer n skips the bundled skills" "skills directory was created"
+
+  shome="$(mktemp -d "$SBX/skillsaskenter-XXXXXX")"
+  skills_pty "$shome" $'\ny\n'
+  n="$(find "$shome/.claude/skills" -name SKILL.md 2>/dev/null | wc -l)"
+  (( n >= 10 )) && pass "interactive Enter keeps the skills default ($n)" \
+    || fail "interactive Enter keeps the skills default" "found $n SKILL.md"
+else
+  skip "script(1) not available - cannot drive the skills prompt"
+fi
+
+shome="$(mktemp -d "$SBX/skillsnoflag-XXXXXX")"
+printf '' | env -i HOME="$shome" PATH="$ASK_BIN:/usr/bin:/bin" TERM=dumb \
+  bash "$REPO/install.sh" --no-skills >/dev/null 2>&1
+[[ ! -d "$shome/.claude/skills" ]] && pass "--no-skills skips the bundled skills non-interactively" \
+  || fail "--no-skills skips the bundled skills non-interactively" "skills directory was created"
+
+shome="$(mktemp -d "$SBX/skillsexplicit-XXXXXX")"
+printf '' | env -i HOME="$shome" PATH="$ASK_BIN:/usr/bin:/bin" TERM=dumb \
+  bash "$REPO/install.sh" --skills >/dev/null 2>&1
+n="$(find "$shome/.claude/skills" -name SKILL.md 2>/dev/null | wc -l)"
+(( n >= 10 )) && pass "--skills installs without asking ($n)" \
+  || fail "--skills installs without asking" "found $n SKILL.md"
+
+shome="$(mktemp -d "$SBX/skillsdefault-XXXXXX")"
+printf '' | env -i HOME="$shome" PATH="$ASK_BIN:/usr/bin:/bin" TERM=dumb \
+  bash "$REPO/install.sh" >/dev/null 2>&1
+n="$(find "$shome/.claude/skills" -name SKILL.md 2>/dev/null | wc -l)"
+(( n >= 10 )) && pass "non-interactive install keeps skills by default ($n)" \
+  || fail "non-interactive install keeps skills by default" "found $n SKILL.md"
 
 # record_state appends a row per install, so a file installed more than once
 # has duplicate rows. recorded_hash must use the newest, or every later run
@@ -612,6 +686,12 @@ url=""
 for a in "$@"; do url="$a"; done
 code="${ZC_STATUS:-200}"
 body=""
+seq_n=0
+if [[ -n "${ZC_SEQ_FILE:-}" && "$url" == */models* ]]; then
+  seq_n="$(cat "$ZC_SEQ_FILE" 2>/dev/null || printf 0)"
+  seq_n=$(( seq_n + 1 ))
+  printf '%s\n' "$seq_n" > "$ZC_SEQ_FILE"
+fi
 case "$url" in
   */v1/key)
     code="${ZC_KEY_STATUS:-$code}"
@@ -626,9 +706,88 @@ case "$url" in
     # Native-Anthropic providers: a catalog for /v1/models, a message for
     # /v1/messages. Selection tests then measure selection, not the network.
     case "$url" in
-      */models*) body='{"data":[{"id":"test-native-1","context_length":200000,"pricing":{"prompt":"0","completion":"0"}}]}' ;;
+      */models*)
+        if [[ -n "${ZC_NATIVE_MODELS_1_FILE:-}" && "$seq_n" == "1" ]]; then
+          body="$(cat "$ZC_NATIVE_MODELS_1_FILE")"
+        elif [[ -n "${ZC_NATIVE_MODELS_2_FILE:-}" && "$seq_n" -ge 2 ]]; then
+          body="$(cat "$ZC_NATIVE_MODELS_2_FILE")"
+        else
+          body='{"data":[{"id":"test-native-1","context_length":200000,"pricing":{"prompt":"0","completion":"0"}}]}'
+        fi
+        ;;
       *)         body='{"type":"message","role":"assistant","content":[{"type":"text","text":"ok"}]}' ;;
     esac
+    code=200
+    ;;
+  *api.cantrustai.xyz/api/models*)
+    # CanTrust answers under {"models":[...]}, not {"data":[...]}. The image
+    # row, the superseded row and the free/paid tier split all exist to prove
+    # the parser drops and classifies them correctly.
+    body='{"models":[{"id":"deepseek/deepseek-v4.1-flash","name":"DeepSeek V4.1 Flash","listed":true,"kind":"text","tier":"free","contextLength":1048576,"maxCompletionTokens":943718,"pricing":{"inputPerMToken":0,"outputPerMToken":0}},{"id":"stepfun/step-5-preview","name":"Step 5 Preview","listed":true,"kind":"text","tier":"paid","contextLength":128000,"maxCompletionTokens":16384,"pricing":{"inputPerMToken":0.3,"outputPerMToken":1.2}},{"id":"meta/muse-image","name":"Muse Image","listed":true,"kind":"image","tier":"free","contextLength":65536,"maxCompletionTokens":58982,"pricing":{"inputPerMToken":0,"outputPerMToken":0}},{"id":"deepseek/deepseek-v4-flash","name":"Old DeepSeek","listed":false,"kind":"text","tier":"free","contextLength":1000,"maxCompletionTokens":1000,"pricing":{"inputPerMToken":0,"outputPerMToken":0}}]}'
+    code=200
+    ;;
+  *api.unorouter.com*)
+    case "$url" in
+      */v1/models*) body='{"data":[{"id":"gemini-2.5-flash:free","supported_endpoint_types":["openai","anthropic"],"context_length":1048576,"max_output_tokens":65536},{"id":"cohere-command-a:free","supported_endpoint_types":["openai"],"context_length":128000,"max_output_tokens":4096},{"id":"gpt-image-2","supported_endpoint_types":["openai","image-generation"],"context_length":0,"max_output_tokens":0},{"id":"bge-m3:free","supported_endpoint_types":["openai","embedding"],"context_length":8192,"max_output_tokens":0},{"id":"openai/gpt-6-luna","supported_endpoint_types":["openai","anthropic"],"context_length":200000,"max_output_tokens":32768}]}' ;;
+      *) body='{"type":"message","role":"assistant","content":[{"type":"text","text":"ok"}]}' ;;
+    esac
+    code=200
+    ;;
+  *api.tokenreply.com*)
+    case "$url" in
+      */v1/models*) body='{"object":"list","success":true,"data":[{"id":"nemotron-3.5-lightning-free","supported_endpoint_types":["openai"]},{"id":"glm-5.3-flash-free","supported_endpoint_types":["openai"]},{"id":"text-embedding-4-free","supported_endpoint_types":["openai"]},{"id":"claude-haiku-5.5","supported_endpoint_types":["openai","anthropic"]}]}' ;;
+      *) body='{"type":"message","role":"assistant","content":[{"type":"text","text":"ok"}]}' ;;
+    esac
+    code=200
+    ;;
+  *api.inferway.ai/v1/models*)
+    body='{"data":[{"id":"qwen/qwen4-35b-a3b-uncensored","supports_chat_completions":true,"context_length":262144,"pricing":{"input":0.048,"output":0.288}},{"id":"anthropic/claude-haiku-5.5","supports_chat_completions":true,"context_length":200000,"pricing":{"input":0.5,"output":2.5}},{"id":"meta/llama-embed","supports_chat_completions":false,"context_length":8192,"pricing":{"input":0,"output":0}}]}'
+    code=200
+    ;;
+  *generativelanguage.googleapis.com/v1beta/openai/models*)
+    body='{"data":[{"id":"models/gemini-3.5-flash-lite","display_name":"Gemini 3.5 Flash Lite"},{"id":"models/gemini-3.5-flash","display_name":"Gemini 3.5 Flash"},{"id":"models/gemini-3.5-flash-tts","display_name":"Gemini TTS"},{"id":"models/gemini-3.1-flash-image","display_name":"Gemini Image"},{"id":"models/gemma-4-26b-a4b-it","display_name":"Gemma 4"},{"id":"models/aqa","display_name":"AQA"}]}'
+    code=200
+    ;;
+  *api.inference.wandb.ai/v1/models*)
+    body='{"data":[{"id":"deepseek-ai/DeepSeek-V4.1-Flash"},{"id":"meta-llama/Llama-3.3-70B-Instruct"}]}'
+    code=200
+    ;;
+  *deepai_code/chat/completions*)
+    body='{"choices":[{"message":{"role":"assistant","content":"ok"}}]}'
+    code="${ZC_DEEPAI_PROBE_STATUS:-200}"
+    ;;
+  *deepai_code/models*)
+    code="${ZC_MODELS_STATUS:-200}"
+    if [[ "$code" == "200" ]]; then
+      body='{"models":[{"id":"deepai/glm-5.3-flash","name":"GLM 5.3 Flash","input":["text"],"contextWindow":131072,"maxTokens":8192,"theosPerRequest":"0"},{"id":"deepai/glm-5.3-pro","name":"GLM 5.3 Pro","input":["text"],"contextWindow":200000,"maxTokens":16384,"theosPerRequest":"0.25"},{"id":"deepai/audio-tts","name":"Audio TTS","input":["audio"],"contextWindow":8192,"maxTokens":4096,"theosPerRequest":"0"},{"id":"deepai/tiny-test","name":"Tiny","input":["text"],"contextWindow":4096,"maxTokens":1024,"theosPerRequest":"0"}]}'
+    fi
+    ;;
+  *api.tokenrouter.com/v1/models*)
+    body='{"data":[{"id":"deepseek/deepseek-v4.1-flash-1214-free","name":"DeepSeek V4.1 Flash","context_length":1048576,"max_output_tokens":32768,"pricing":{"prompt":"0","completion":"0"}},{"id":"nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free","name":"Nemotron Nano Omni","context_length":200000,"max_output_tokens":32768},{"id":"openai/gpt-6-luna","name":"GPT-6 Luna","context_length":200000,"max_output_tokens":16384,"pricing":{"prompt":"0.000002","completion":"0.000008"}}]}'
+    code=200
+    ;;
+  *api.literouter.com/v1/models*)
+    body='{"data":[{"id":"deepseek-flash-thinking:free","name":"DeepSeek Flash Thinking","context_length":200000,"max_output_tokens":32768},{"id":"glm-5.3-flash:free","name":"GLM 5.3 Flash","context_length":200000,"max_output_tokens":16384},{"id":"claude-sonnet-4.6:metered","name":"Claude Sonnet 4.6","context_length":200000,"max_output_tokens":64000,"pricing":{"prompt":"0.000003","completion":"0.000015"}}]}'
+    code=200
+    ;;
+  *api.beatapi.io/v1/text/models*)
+    body='{"data":{"object":"list","data":[{"id":"deepseek-v4.1-flash-free","family":"free","endpoints":["openai"],"context_length":1000000,"max_output_tokens":384000,"modalities":{"input":["text"],"output":["text"]},"capabilities":["Reasoning","Tools"]},{"id":"glm-5.3-flash-free","family":"free","endpoints":["openai"],"context_length":1000000,"max_output_tokens":128000,"capabilities":["Reasoning","Tools"]},{"id":"claude-fable-5-1","family":"claude","endpoints":["anthropic","openai"],"context_length":1000000,"max_output_tokens":128000,"input_usd_per_million":3.5,"output_usd_per_million":17.5},{"id":"embed-test","family":"tool","endpoints":["embedding"],"context_length":8192,"max_output_tokens":1024}]}}'
+    code=200
+    ;;
+  *aihubmix.com/api/v1/models*)
+    body='{"data":[{"model_id":"coding-glm-5-free","model_name":"Coding GLM 5 (free)","types":"llm","endpoints":"chat_completions,responses,claude_api","context_length":200000,"max_output":131072,"pricing":{"input":0,"output":0},"tool_call":true,"features":"thinking,tools"},{"model_id":"coding-glm-5.3-flash-free","model_name":"Coding GLM 5.3 Flash (free)","types":"llm","endpoints":"chat_completions,responses,claude_api","context_length":1000000,"max_output":131072,"pricing":{"input":0,"output":0},"tool_call":true,"features":"thinking,tools"},{"model_id":"glm-5.3-free","model_name":"GLM 5.3 Placeholder","types":"llm","endpoints":"","context_length":0,"max_output":0,"pricing":{"input":0,"output":0},"features":""},{"model_id":"span-01-lite-free","model_name":"Span Lite","types":"decision","endpoints":"","context_length":65536,"max_output":4096,"pricing":{"input":0,"output":0},"features":""},{"model_id":"paid-coding-model","model_name":"Paid Coding","types":"llm","endpoints":"chat_completions,claude_api","context_length":200000,"max_output":64000,"pricing":{"input":1,"output":4},"tool_call":true,"features":"tools"}]}'
+    code=200
+    ;;
+  *api.apinex.bond/v1/models*)
+    body='{"models":[{"id":"free/deepseek-v4.1-flash","name":"DeepSeek V4.1 Flash","contextWindow":"1M","allowFree":true,"supportsTools":true,"dollarsPer1M":0,"outputDollarsPer1M":0},{"id":"free/hy4-flash","name":"HY4 Flash","contextWindow":"1M","allowFree":false,"supportsTools":true,"dollarsPer1M":0,"outputDollarsPer1M":0},{"id":"free/drex-v2.0","name":"Drex 2.0","contextWindow":"131K","allowFree":true,"supportsTools":false,"dollarsPer1M":0,"outputDollarsPer1M":0},{"id":"gemini-4-neon","name":"Gemini 4 Neon","contextWindow":"1M","allowFree":true,"supportsTools":true,"dollarsPer1M":0.5,"outputDollarsPer1M":1.0}]}'
+    code=200
+    ;;
+  *api.sandbase.ai/v1/models*)
+    body='{"code":0,"data":[{"id":"uuid-1","name":"deepseek/deepseek-v4.1-flash:free","display_name":"DeepSeek V4.1 Flash (free)","type":"llm","enabled":true,"context_length":1048576,"capability_tags":["chat"],"model_card":{"prompt_token_price":"0","completion_token_price":"0"}},{"id":"uuid-2","name":"vendor/paid-model","display_name":"Paid Model","type":"llm","enabled":true,"context_length":200000,"capability_tags":["chat"],"model_card":{"prompt_token_price":"2","completion_token_price":"8"}},{"id":"uuid-3","name":"vendor/embed","display_name":"Embed","type":"embedding","enabled":true,"context_length":8192},{"id":"uuid-4","name":"vendor/disabled:free","display_name":"Disabled","type":"llm","enabled":false,"context_length":200000,"model_card":{"prompt_token_price":"0","completion_token_price":"0"}}]}'
+    code=200
+    ;;
+  *direct.beatapi.io*|*aihubmix.com/v1/messages*|*api.literouter.com/v1/messages*|*api.apinex.bond/v1/messages*|*api.sandbase.ai/v1/messages*|*api.tokenrouter.com/v1/messages*)
+    body='{"type":"message","role":"assistant","content":[{"type":"text","text":"ok"}]}'
     code=200
     ;;
   */v1/models*)
@@ -641,6 +800,14 @@ case "$url" in
     fi
     ;;
 esac
+# Targeted overrides for the native probe tests: the catalog and message
+# endpoints of a shared native provider need independent answers.
+if [[ -n "${ZC_NATIVE_STATUS:-}" && "$url" == */v1/messages ]]; then
+  code="$ZC_NATIVE_STATUS"
+fi
+if [[ -n "${ZC_MODELS_OVERRIDE:-}" && "$url" == */api/models ]]; then
+  code="$ZC_MODELS_OVERRIDE"
+fi
 printf '%s' "$body"
 printf '\n%s' "$code"
 EOF
@@ -657,7 +824,26 @@ run_zc() { env -i HOME="$SBX" PATH="$ZCURL:/usr/bin:/bin" TERM=dumb \
   ZYNU_CLAUDE_FREE_ONLY="${ZC_FREE_ONLY-0}" \
   ZYNU_CLAUDE_API_KEY="${ZC_KEY-sk-live_TESTKEY}" \
   ZYNU_CLAUDE_MODEL="${ZC_MODEL-deepseek/deepseek-v4.1-flash}" \
+  ${ZYNU_CLAUDE_THINKING_TOKENS:+ZYNU_CLAUDE_THINKING_TOKENS="$ZYNU_CLAUDE_THINKING_TOKENS"} \
   "$ZC" "$@" 2>/dev/null; }
+
+# A pinned provider run. ZC_FREE_ONLY=unset omits the variable entirely, which
+# is how the per-provider remembered free-only file and the built-in default
+# are exercised. ZC_STATE picks a state dir; it defaults to NSTATE so a provider
+# pinned run neither reads nor leaves a remembered provider in $ZSTATE.
+NSTATE="$SBX/state-newprov"
+run_zc_prov() {
+  local prov="$1" key="$2" model="$3"; shift 3
+  local -a fo=()
+  [[ "${ZC_FREE_ONLY-x}" == "unset" ]] \
+    || fo=(ZYNU_CLAUDE_FREE_ONLY="${ZC_FREE_ONLY-0}")
+  env -i HOME="$SBX" PATH="$ZCURL:/usr/bin:/bin" TERM=dumb \
+    ZYNU_CLAUDE_BIN="$STUB" ZYNU_CLAUDE_STATE_DIR="${ZC_STATE-$NSTATE}" \
+    ZYNU_CLAUDE_NO_UPDATE=1 ZYNU_CLAUDE_PROXY_URL="http://127.0.0.1:9" \
+    ${fo[@]+"${fo[@]}"} \
+    ZYNU_CLAUDE_PROVIDER="$prov" ZYNU_CLAUDE_API_KEY="$key" \
+    ZYNU_CLAUDE_MODEL="$model" "$@" "$ZC" --version 2>/dev/null
+}
 
 out="$(run_zc)"
 assert_eq "no args -> ARGC=2 (the --settings pair)" "ARGC=2" "$(head -1 <<<"$out")"
@@ -749,6 +935,20 @@ out="$(env -i HOME="$SBX" PATH="$ZCURL:/usr/bin:/bin" TERM=dumb \
   ZYNU_TEST_UNRELATED="untouched" "$ZC" --version 2>/dev/null)"
 assert_contains "unrelated env var survives" "UNRELATED=untouched" "$out"
 
+# The ZYNU_CLAUDE_* variables steer the wrapper, not the session. Leaving them
+# in the environment would let a nested provider wrapper inherit the previous
+# provider's pin or proxy binary.
+out="$(env -i HOME="$SBX" PATH="$ZCURL:/usr/bin:/bin" TERM=dumb \
+  ZYNU_CLAUDE_BIN="$STUB" ZYNU_CLAUDE_STATE_DIR="$ZSTATE" ZYNU_CLAUDE_NO_UPDATE=1 \
+  ZYNU_CLAUDE_PROXY_URL="http://127.0.0.1:9" \
+  ZYNU_CLAUDE_API_KEY=sk-live_TESTKEY ZYNU_CLAUDE_MODEL=deepseek/deepseek-v4.1-flash \
+  ZYNU_CLAUDE_PROVIDER=numes ZYNU_CLAUDE_THEME=dark ZYNU_CLAUDE_VERBOSE=0 \
+  "$ZC" --version 2>/dev/null)"
+assert_contains "no ZYNU_CLAUDE_* variable reaches the claude session" \
+  "ZYNUVARS=<>" "$out"
+assert_contains "the session still receives its model" \
+  "MODEL=deepseek/deepseek-v4.1-flash" "$out"
+
 section "the API key"
 
 # A key from the environment is the user's, not ours to keep on disk.
@@ -822,6 +1022,100 @@ err="$(env -i HOME="$SBX" PATH="$ZCURL:/usr/bin:/bin" TERM=dumb \
   ZYNU_CLAUDE_API_KEY=sk-live_TESTKEY ZYNU_CLAUDE_MODEL=x \
   ZYNU_CLAUDE_BASE_URL="https://coarena.ai/api" "$ZC" --version 2>&1 >/dev/null)"
 assert_contains "a Coarena base url selects Coarena" "Coarena" "$err"
+
+# A Numes key selects Numes from its own prefix, where a remembered provider
+# would otherwise win.
+for pair in "sk-numes-live_TEST|Numes" "coa_live_TEST|Coarena"; do
+  key="${pair%%|*}"; title="${pair#*|}"
+  RSTATE="$SBX/state-recall-$title"
+  rm -rf "$RSTATE"; mkdir -p "$RSTATE"
+  printf 'groq\n' > "$RSTATE/provider"
+  err="$(env -i HOME="$SBX" PATH="$ZCURL:/usr/bin:/bin" TERM=dumb \
+    ZYNU_CLAUDE_BIN="$STUB" ZYNU_CLAUDE_STATE_DIR="$RSTATE" ZYNU_CLAUDE_NO_UPDATE=1 \
+    ZYNU_CLAUDE_PROXY_URL="http://127.0.0.1:9" ZYNU_CLAUDE_FREE_ONLY=0 \
+    ZYNU_CLAUDE_API_KEY="$key" ZYNU_CLAUDE_MODEL=x "$ZC" --version 2>&1 >/dev/null)"
+  assert_contains "a $key key selects $title over the remembered provider" "$title" "$err"
+done
+
+# A recognisable key from another provider is refused rather than sent to the
+# active provider; the message names the owner and the wrapper for it.
+for pair in "coa_live_TEST|groq|Coarena|zynu-coarena" \
+            "thk_live_TEST|groq|TokenHarbor|zynu-tokenharbor" \
+            "gsk_live_TEST|coarena|Groq|zynu-groq" \
+            "sk-or-v1-TEST|numes|OpenRouter|zynu-openrouter" \
+            "sk-numes-live_TEST|groq|Numes|zynu-numes" \
+            "AIzaTEST|coarena|Gemini|zynu-gemini"; do
+  key="${pair%%|*}"; rest="${pair#*|}"; prov="${rest%%|*}"; rest="${rest#*|}"
+  title="${rest%%|*}"; wrapper="${rest#*|}"
+  err="$(env -i HOME="$SBX" PATH="$ZCURL:/usr/bin:/bin" TERM=dumb \
+    ZYNU_CLAUDE_BIN="$STUB" ZYNU_CLAUDE_STATE_DIR="$SBX/state-shape" ZYNU_CLAUDE_NO_UPDATE=1 \
+    ZYNU_CLAUDE_PROXY_URL="http://127.0.0.1:9" ZYNU_CLAUDE_FREE_ONLY=0 \
+    ZYNU_CLAUDE_PROVIDER="$prov" ZYNU_CLAUDE_API_KEY="$key" \
+    ZYNU_CLAUDE_MODEL=x "$ZC" --version 2>&1 >/dev/null)"
+  assert_eq "a $title key is refused for $prov" "2" "$?"
+  assert_contains "  ...and the refusal names the $title wrapper" "$wrapper" "$err"
+done
+
+# The same refusal applies to a cached key for the active provider.
+CACHED_MISMATCH="$SBX/state-cached-mismatch"
+rm -rf "$CACHED_MISMATCH"; mkdir -p "$CACHED_MISMATCH"
+printf 'coa_live_STALE\n' > "$CACHED_MISMATCH/groq.key"
+chmod 600 "$CACHED_MISMATCH/groq.key"
+err="$(env -i HOME="$SBX" PATH="$ZCURL:/usr/bin:/bin" TERM=dumb \
+  ZYNU_CLAUDE_BIN="$STUB" ZYNU_CLAUDE_STATE_DIR="$CACHED_MISMATCH" ZYNU_CLAUDE_NO_UPDATE=1 \
+  ZYNU_CLAUDE_PROXY_URL="http://127.0.0.1:9" ZYNU_CLAUDE_FREE_ONLY=0 \
+  ZYNU_CLAUDE_PROVIDER=groq ZYNU_CLAUDE_MODEL=x "$ZC" --version 2>&1 >/dev/null)"
+assert_eq "a cached wrong-provider key is refused" "2" "$?"
+assert_contains "  ...and names the owner" "Coarena" "$err"
+
+# A known provider base URL must match a pinned provider, and an unknown base
+# URL needs an explicit provider; an explicit provider may point at a custom
+# host intentionally.
+err="$(env -i HOME="$SBX" PATH="$ZCURL:/usr/bin:/bin" TERM=dumb \
+  ZYNU_CLAUDE_BIN="$STUB" ZYNU_CLAUDE_STATE_DIR="$SBX/state-base" ZYNU_CLAUDE_NO_UPDATE=1 \
+  ZYNU_CLAUDE_PROXY_URL="http://127.0.0.1:9" ZYNU_CLAUDE_FREE_ONLY=0 \
+  ZYNU_CLAUDE_PROVIDER=groq ZYNU_CLAUDE_API_KEY=gsk_live_TEST \
+  ZYNU_CLAUDE_BASE_URL="https://api.numes.ai/api/v1" ZYNU_CLAUDE_MODEL=x \
+  "$ZC" --version 2>&1 >/dev/null)"
+assert_eq "a pinned provider with another provider's base URL is refused" "2" "$?"
+assert_contains "  ...and names the other provider" "Numes" "$err"
+
+err="$(env -i HOME="$SBX" PATH="$ZCURL:/usr/bin:/bin" TERM=dumb \
+  ZYNU_CLAUDE_BIN="$STUB" ZYNU_CLAUDE_STATE_DIR="$SBX/state-base" ZYNU_CLAUDE_NO_UPDATE=1 \
+  ZYNU_CLAUDE_PROXY_URL="http://127.0.0.1:9" ZYNU_CLAUDE_FREE_ONLY=0 \
+  ZYNU_CLAUDE_API_KEY=sk-live_TESTKEY \
+  ZYNU_CLAUDE_BASE_URL="https://example.invalid/v1" ZYNU_CLAUDE_MODEL=x \
+  "$ZC" --version 2>&1 >/dev/null)"
+assert_eq "an unknown base URL with no provider is refused" "2" "$?"
+assert_contains "  ...and asks for an explicit provider" "unknown host" "$err"
+
+out="$(env -i HOME="$SBX" PATH="$ZCURL:/usr/bin:/bin" TERM=dumb \
+  ZYNU_CLAUDE_BIN="$STUB" ZYNU_CLAUDE_STATE_DIR="$SBX/state-base" ZYNU_CLAUDE_NO_UPDATE=1 \
+  ZYNU_CLAUDE_PROXY_URL="http://127.0.0.1:9" ZYNU_CLAUDE_FREE_ONLY=0 \
+  ZYNU_CLAUDE_PROVIDER=groq ZYNU_CLAUDE_API_KEY=gsk_live_TEST \
+  ZYNU_CLAUDE_BASE_URL="https://example.invalid/v1" ZYNU_CLAUDE_MODEL=x \
+  "$ZC" --version 2>/dev/null)"
+assert_contains "an explicit provider may use a custom base URL" "MODEL=x" "$out"
+
+err="$(env -i HOME="$SBX" PATH="$ZCURL:/usr/bin:/bin" TERM=dumb \
+  ZYNU_CLAUDE_BIN="$STUB" ZYNU_CLAUDE_STATE_DIR="$SBX/state-base" ZYNU_CLAUDE_NO_UPDATE=1 \
+  ZYNU_CLAUDE_PROXY_URL="http://127.0.0.1:9" ZYNU_CLAUDE_FREE_ONLY=0 \
+  ZYNU_CLAUDE_PROVIDER=groq ZYNU_CLAUDE_API_KEY=gsk_live_TEST \
+  ZYNU_CLAUDE_BASE_URL="file:///etc/passwd" ZYNU_CLAUDE_MODEL=x \
+  "$ZC" --version 2>&1 >/dev/null)"
+assert_eq "a non-http base URL is refused" "2" "$?"
+assert_contains "  ...with the scheme requirement" "http:// or https://" "$err"
+
+# A trailing root dot is the same hostname; the ownership guard must strip it
+# or a pasted https://api.groq.com./... would slip past the check.
+err="$(env -i HOME="$SBX" PATH="$ZCURL:/usr/bin:/bin" TERM=dumb \
+  ZYNU_CLAUDE_BIN="$STUB" ZYNU_CLAUDE_STATE_DIR="$SBX/state-base-dot" ZYNU_CLAUDE_NO_UPDATE=1 \
+  ZYNU_CLAUDE_PROXY_URL="http://127.0.0.1:9" ZYNU_CLAUDE_FREE_ONLY=0 \
+  ZYNU_CLAUDE_PROVIDER=deepai ZYNU_CLAUDE_API_KEY=deepai_live_TEST \
+  ZYNU_CLAUDE_BASE_URL="https://api.groq.com./openai/v1" ZYNU_CLAUDE_MODEL=deepai/glm-5.3-flash \
+  "$ZC" --version 2>&1 >/dev/null)"
+assert_eq "a trailing-dot hostname does not bypass the base URL guard" "2" "$?"
+assert_contains "  ...and names the real provider" "Groq" "$err"
 
 # Nothing in the wrapper may read the old providers' state.
 for needle in 'tokenjuice/source' 'config/token' 'LITELLM_ENV_FILE' 'tokenharbor.key'; do
@@ -900,6 +1194,46 @@ if command -v script >/dev/null 2>&1; then
   assert_contains "free-only says what it is showing" "free models only" "$out"
   assert_contains "free-only keeps free models" "MODEL=deepseek/deepseek-v4.1-flash" "$out"
   assert_lacks "free-only drops paid models" "anthropic/claude-opus-5.5" "$out"
+
+  # f flips free-only in place. LiteRouter's :free rows carry no pricing
+  # object; they must still count as $0 so the toggle does not refuse to turn
+  # free-only on.
+  out="$(zc_pty $'f\n\n' \
+        "ZYNU_CLAUDE_PROVIDER=literouter ZYNU_CLAUDE_API_KEY=sk-live_TESTKEY ZYNU_CLAUDE_BIN=$STUB ZYNU_CLAUDE_STATE_DIR=$SBX/state-toggle-lite ZYNU_CLAUDE_NO_UPDATE=1 ZYNU_CLAUDE_PROXY_URL=http://127.0.0.1:9 $ZC --version")"
+  assert_contains "LiteRouter free-only toggle turns on" "free models only" "$out"
+  assert_contains "LiteRouter free-only toggle keeps its unpriced :free rows" "MODEL=deepseek-flash-thinking:free" "$out"
+  lite_after="$(printf '%s\n' "$out" | awk 'seen{print} /free models only/{seen=1}')"
+  assert_lacks "LiteRouter free-only toggle drops the metered row" "claude-sonnet-4.6:metered" "$lite_after"
+  assert_lacks "LiteRouter free-only toggle does not claim there are no free rows" "lists no models priced free" "$out"
+
+  # TokenHarbor normalises zero prices to "0"; the toggle's zero test must be
+  # numeric so the row is still recognised as free.
+  out="$(zc_pty $'f\n\n' \
+        "ZYNU_CLAUDE_PROVIDER=tokenharbor ZYNU_CLAUDE_API_KEY=thk_live_TEST ZYNU_CLAUDE_BIN=$STUB ZYNU_CLAUDE_STATE_DIR=$SBX/state-toggle-th ZYNU_CLAUDE_NO_UPDATE=1 ZYNU_CLAUDE_PROXY_URL=http://127.0.0.1:9 $ZC --version")"
+  assert_contains "TokenHarbor free-only toggle turns on" "free models only" "$out"
+  assert_contains "TokenHarbor free-only toggle keeps the free row" "MODEL=test-native-1" "$out"
+  assert_lacks "TokenHarbor free-only toggle does not claim there are no free rows" "lists no models priced free" "$out"
+
+  # DeepAI quotes Theos per request, not per token; the picker must not print
+  # a duplicated per-token-looking pair.
+  out="$(zc_pty $'\n' \
+        "ZYNU_CLAUDE_PROVIDER=deepai ZYNU_CLAUDE_API_KEY=deepai_live_TEST ZYNU_CLAUDE_BIN=$STUB ZYNU_CLAUDE_STATE_DIR=$SBX/state-deepai-price ZYNU_CLAUDE_NO_UPDATE=1 ZYNU_CLAUDE_PROXY_URL=http://127.0.0.1:9 $ZC --version")"
+  assert_contains "DeepAI shows Theos per request" "0.25 Theos per request" "$out"
+  assert_lacks "DeepAI does not print a per-million Theos pair" "Theos per M" "$out"
+  assert_lacks "DeepAI does not duplicate the Theos figure" "0.25/0.25" "$out"
+
+  # u re-fetches a native provider's catalog. The stub serves one catalog on
+  # validation and a different one on the refresh; the picker must show the new
+  # row and report the diff, not re-parse the first answer.
+  printf '%s\n' '{"data":[{"id":"old-model:free","context_length":200000,"pricing":{"prompt":"0","completion":"0"}}]}' > "$SBX/openrouter-1.json"
+  printf '%s\n' '{"data":[{"id":"new-model:free","context_length":200000,"pricing":{"prompt":"0","completion":"0"}}]}' > "$SBX/openrouter-2.json"
+  rm -f "$SBX/seq-openrouter"
+  out="$(zc_pty $'u\n\n' \
+        "ZC_SEQ_FILE=$SBX/seq-openrouter ZC_NATIVE_MODELS_1_FILE=$SBX/openrouter-1.json ZC_NATIVE_MODELS_2_FILE=$SBX/openrouter-2.json ZYNU_CLAUDE_PROVIDER=openrouter ZYNU_CLAUDE_API_KEY=sk-or-live_TEST ZYNU_CLAUDE_BIN=$STUB ZYNU_CLAUDE_STATE_DIR=$SBX/state-refresh-native ZYNU_CLAUDE_NO_UPDATE=1 ZYNU_CLAUDE_PROXY_URL=http://127.0.0.1:9 $ZC --version")"
+  assert_contains "native u fetches a fresh catalog" "new-model:free" "$out"
+  assert_contains "native u reports the added row" "+1 new: new-model:free" "$out"
+  assert_contains "native u reports the removed row" "-1 gone: old-model:free" "$out"
+  assert_eq "native u made a second catalog request" "2" "$(cat "$SBX/seq-openrouter" 2>/dev/null || echo 0)"
 else
   skip "script(1) not available — cannot drive the interactive prompts"
 fi
@@ -1012,12 +1346,746 @@ else
   skip "cannot check behavesAs without the settings file and python3"
 fi
 
+
 # The window Claude Code plans against comes from the catalog's own
 # context_length, not from a hardcoded number: the stub advertises 1048576,
 # which Claude Code caps at 1,000,000 (and warns above), so the wrapper clamps.
 out="$(run_zc --version)"
 assert_contains "the catalog's context length reaches claude (clamped to 1M)" \
   "WINDOW=1000000" "$out"
+assert_contains "the Fable tier is pinned too" \
+  "FABLE=deepseek/deepseek-v4.1-flash" "$out"
+assert_contains "subagents use the selected model" \
+  "SUBAGENT=deepseek/deepseek-v4.1-flash" "$out"
+# The catalog says 32768 max_output for this fixture, so the output ceiling is
+# passed through; nothing bigger than the 32768 ceiling is ever requested.
+assert_contains "the output ceiling follows the catalog" "OUTPUT_CAP=32768" "$out"
+# A model with 1M or more context keeps Claude Code's 1M assumption enabled.
+assert_lacks "a >=1M model leaves the 1M assumption alone" "NO_1M=1" "$out"
+# The thinking budget is opt-in: absent by default, honoured when set.
+assert_lacks "no thinking budget is forced by default" "THINKING=8192" "$out"
+out="$(ZYNU_CLAUDE_THINKING_TOKENS=4096 run_zc --version)"
+assert_contains "a requested thinking budget is exported" "THINKING=4096" "$out"
+
+section "providers added on 2026-12-24"
+
+# Selection through the same env-only path the suite uses everywhere else.
+# Each new provider is pinned so the test measures its own catalog path, not
+# which host happens to be first in a case table.
+out="$(ZC_FREE_ONLY=0 run_zc_prov cantrust ctai_live_TEST deepseek/deepseek-v4.1-flash)"
+assert_contains "CanTrust runs through its own route" "MODEL=deepseek/deepseek-v4.1-flash" "$out"
+assert_contains "CanTrust reaches the proxy" "BASE_URL=http://127.0.0.1:9" "$out"
+
+out="$(ZC_FREE_ONLY=0 run_zc_prov unorouter sk-live_TESTKEY gemini-2.5-flash:free)"
+assert_contains "UnoRouter runs through its own route" "MODEL=gemini-2.5-flash:free" "$out"
+
+out="$(ZC_FREE_ONLY=0 run_zc_prov tokenreply sk-live_TESTKEY nemotron-3.5-lightning-free)"
+assert_contains "TokenReply runs through its own route" "MODEL=nemotron-3.5-lightning-free" "$out"
+
+out="$(ZC_FREE_ONLY=0 run_zc_prov inferway inferway_live_TEST qwen/qwen4-35b-a3b-uncensored)"
+assert_contains "Inferway runs through its own route" "MODEL=qwen/qwen4-35b-a3b-uncensored" "$out"
+assert_contains "Inferway's context length reaches claude" "WINDOW=262144" "$out"
+out="$(ZC_FREE_ONLY=0 run_zc_prov inferway inferway_live_TEST qwen/qwen4-35b-a3b-uncensored)"
+assert_contains "a sub-1M model disables the 1M assumption" "NO_1M=1" "$out"
+
+out="$(ZC_FREE_ONLY=0 run_zc_prov gemini AIzaTESTKEY gemini-3.5-flash-lite)"
+assert_contains "Gemini runs through its own route" "MODEL=gemini-3.5-flash-lite" "$out"
+
+out="$(ZC_FREE_ONLY=0 run_zc_prov wandb wandb_v1_TESTKEY deepseek-ai/DeepSeek-V4.1-Flash)"
+assert_contains "W&B runs through its own route" "MODEL=deepseek-ai/DeepSeek-V4.1-Flash" "$out"
+
+# Key shape pins the provider when ZYNU_CLAUDE_PROVIDER is absent. These are
+# separate providers with separate endpoints, so a wrong match is visible as a
+# fetch error against another host rather than as a passing run.
+for pair in "ctai_live_TEST|CanTrust" "inferway_live_TEST|Inferway" \
+            "AQ.TEST|Gemini" "AIzaTEST|Gemini" "wandb_v1_TEST|W&B"; do
+  key="${pair%%|*}"; title="${pair#*|}"
+  err="$(env -i HOME="$SBX" PATH="$ZCURL:/usr/bin:/bin" TERM=dumb \
+    ZYNU_CLAUDE_BIN="$STUB" ZYNU_CLAUDE_STATE_DIR="$KSSTATE" ZYNU_CLAUDE_NO_UPDATE=1 \
+    ZYNU_CLAUDE_PROXY_URL="http://127.0.0.1:9" ZYNU_CLAUDE_FREE_ONLY=0 \
+    ZYNU_CLAUDE_API_KEY="$key" ZYNU_CLAUDE_MODEL=x "$ZC" --version 2>&1 >/dev/null)"
+  assert_contains "a key shaped like ${key%%_*} selects $title" "$title" "$err"
+done
+
+# A base URL also pins the provider it belongs to.
+for pair in "https://api.cantrustai.xyz|CanTrust" \
+            "https://api.unorouter.com|UnoRouter" \
+            "https://api.tokenreply.com|TokenReply" \
+            "https://api.inferway.ai/v1|Inferway" \
+            "https://generativelanguage.googleapis.com/v1beta/openai|Gemini" \
+            "https://api.inference.wandb.ai|W&B"; do
+  base="${pair%%|*}"; title="${pair#*|}"
+  err="$(env -i HOME="$SBX" PATH="$ZCURL:/usr/bin:/bin" TERM=dumb \
+    ZYNU_CLAUDE_BIN="$STUB" ZYNU_CLAUDE_STATE_DIR="$KSSTATE" ZYNU_CLAUDE_NO_UPDATE=1 \
+    ZYNU_CLAUDE_PROXY_URL="http://127.0.0.1:9" ZYNU_CLAUDE_FREE_ONLY=0 \
+    ZYNU_CLAUDE_API_KEY=sk-live_TESTKEY ZYNU_CLAUDE_MODEL=x \
+    ZYNU_CLAUDE_BASE_URL="$base" "$ZC" --version 2>&1 >/dev/null)"
+  assert_contains "a base url at $base selects $title" "$title" "$err"
+done
+
+# Every new provider takes its own catalog path; a wrong path is a 404 on the
+# real host, and the stub answers only the exact URL each provider expects.
+assert_contains "CanTrust uses /api/models" "MODEL=stepfun/step-5-preview" \
+  "$(ZC_MODEL=stepfun/step-5-preview ZC_FREE_ONLY=0 run_zc_prov cantrust ctai_live_TEST stepfun/step-5-preview)"
+assert_contains "UnoRouter uses /v1/models" "MODEL=openai/gpt-6-luna" \
+  "$(ZC_FREE_ONLY=0 run_zc_prov unorouter sk-live_TESTKEY openai/gpt-6-luna)"
+assert_contains "TokenReply uses /v1/models" "MODEL=claude-haiku-5.5" \
+  "$(ZC_FREE_ONLY=0 run_zc_prov tokenreply sk-live_TESTKEY claude-haiku-5.5)"
+assert_contains "Gemini uses /v1beta/openai/models" "MODEL=gemma-4-26b-a4b-it" \
+  "$(ZC_FREE_ONLY=0 run_zc_prov gemini AIzaTESTKEY gemma-4-26b-a4b-it)"
+assert_contains "W&B uses /v1/models" "MODEL=meta-llama/Llama-3.3-70B-Instruct" \
+  "$(ZC_FREE_ONLY=0 run_zc_prov wandb wandb_v1_TESTKEY meta-llama/Llama-3.3-70B-Instruct)"
+
+# The native credential probe must fail closed: a transport failure or a 5xx
+# from /v1/messages proves nothing about the key and must not pass validation.
+err="$(env -i HOME="$SBX" PATH="$ZCURL:/usr/bin:/bin" TERM=dumb \
+  ZC_NATIVE_STATUS=000 \
+  ZYNU_CLAUDE_BIN="$STUB" ZYNU_CLAUDE_STATE_DIR="$NSTATE" ZYNU_CLAUDE_NO_UPDATE=1 \
+  ZYNU_CLAUDE_PROXY_URL="http://127.0.0.1:9" ZYNU_CLAUDE_FREE_ONLY=0 \
+  ZYNU_CLAUDE_PROVIDER=unorouter ZYNU_CLAUDE_API_KEY=sk-live_TESTKEY \
+  ZYNU_CLAUDE_MODEL=gemini-2.5-flash:free "$ZC" --version 2>&1 >/dev/null)"; rc=$?
+assert_eq "an unreachable native probe fails validation" "2" "$rc"
+assert_contains "  ...and names the message endpoint" "could not reach" "$err"
+err="$(env -i HOME="$SBX" PATH="$ZCURL:/usr/bin:/bin" TERM=dumb \
+  ZC_NATIVE_STATUS=502 \
+  ZYNU_CLAUDE_BIN="$STUB" ZYNU_CLAUDE_STATE_DIR="$NSTATE" ZYNU_CLAUDE_NO_UPDATE=1 \
+  ZYNU_CLAUDE_PROXY_URL="http://127.0.0.1:9" ZYNU_CLAUDE_FREE_ONLY=0 \
+  ZYNU_CLAUDE_PROVIDER=unorouter ZYNU_CLAUDE_API_KEY=sk-live_TESTKEY \
+  ZYNU_CLAUDE_MODEL=gemini-2.5-flash:free "$ZC" --version 2>&1 >/dev/null)"; rc=$?
+assert_eq "a 5xx native probe fails validation" "2" "$rc"
+assert_contains "  ...and reports the probe failure" "credential probe (HTTP 502)" "$err"
+# A non-200 catalog error names the provider's own catalog path, not /v1/models.
+err="$(env -i HOME="$SBX" PATH="$ZCURL:/usr/bin:/bin" TERM=dumb \
+  ZC_MODELS_OVERRIDE=404 \
+  ZYNU_CLAUDE_BIN="$STUB" ZYNU_CLAUDE_STATE_DIR="$NSTATE" ZYNU_CLAUDE_NO_UPDATE=1 \
+  ZYNU_CLAUDE_PROXY_URL="http://127.0.0.1:9" ZYNU_CLAUDE_FREE_ONLY=0 \
+  ZYNU_CLAUDE_PROVIDER=cantrust ZYNU_CLAUDE_API_KEY=ctai_live_TEST \
+  ZYNU_CLAUDE_MODEL=deepseek/deepseek-v4.1-flash "$ZC" --version 2>&1 >/dev/null)"; rc=$?
+assert_eq "a catalog error exits 2" "2" "$rc"
+assert_contains "  ...and names CanTrust's /api/models path" "/api/models answered HTTP 404" "$err"
+
+section "new provider catalogs: filtering and prices"
+
+# CanTrust: {"models":[...]}, tier free overrides a reference rate, listed:false
+# and non-text kinds are dropped, paid rates are per 1M USD.
+out="$(ZC_FREE_ONLY=1 \
+       run_zc_prov cantrust ctai_live_TEST deepseek/deepseek-v4.1-flash)"
+assert_contains "CanTrust keeps its free tier" "MODEL=deepseek/deepseek-v4.1-flash" "$out"
+settings="$NSTATE/cantrust-claude-settings.json"
+if [[ -f "$settings" ]]; then
+  if python3 - "$settings" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+ids = [o["model"] for o in d["modelPicker"]["options"]]
+assert "deepseek/deepseek-v4.1-flash" in ids, ids
+assert "meta/muse-image" not in ids, ids
+assert "deepseek/deepseek-v4-flash" not in ids, ids
+assert "stepfun/step-5-preview" not in ids, ids
+PY
+  then pass "CanTrust drops unlisted and image rows when free-only is on"
+  else fail "CanTrust drops unlisted and image rows when free-only is on" \
+       "settings file kept a row that should be filtered"; fi
+else
+  fail "CanTrust writes its own settings file" "$settings missing"
+fi
+
+# ...and with free-only off the paid row returns with its normalized price.
+out="$(ZC_FREE_ONLY=0 run_zc_prov cantrust ctai_live_TEST deepseek/deepseek-v4.1-flash)"
+if [[ -f "$settings" ]]; then
+  if python3 - "$settings" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+ids = [o["model"] for o in d["modelPicker"]["options"]]
+assert "stepfun/step-5-preview" in ids, ids
+assert "meta/muse-image" not in ids, ids
+assert "deepseek/deepseek-v4-flash" not in ids, ids
+PY
+  then pass "CanTrust shows paid rows when free-only is off; image and unlisted stay out"
+  else fail "CanTrust shows paid rows when free-only is off; image and unlisted stay out" \
+       "wrong rows in settings file"; fi
+fi
+
+# UnoRouter: :free magic suffix, endpoint-type filtering, non-chat markers.
+out="$(ZC_FREE_ONLY=1 ZC_MODEL=gemini-2.5-flash:free \
+       run_zc_prov unorouter sk-live_TESTKEY gemini-2.5-flash:free)"
+if [[ -f "$NSTATE/unorouter-claude-settings.json" ]] && python3 - "$NSTATE/unorouter-claude-settings.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+ids = [o["model"] for o in d["modelPicker"]["options"]]
+assert "gemini-2.5-flash:free" in ids, ids
+assert "cohere-command-a:free" in ids, ids
+assert "openai/gpt-6-luna" not in ids, ids
+assert "gpt-image-2" not in ids, ids
+assert "bge-m3:free" not in ids, ids
+PY
+then pass "UnoRouter keeps :free chat rows and drops paid, image and embedding rows"
+else fail "UnoRouter keeps :free chat rows and drops paid, image and embedding rows" \
+     "unexpected rows in unorouter settings"; fi
+
+# TokenReply: -free suffix counts as free; embedding-looking ids are dropped.
+out="$(ZC_FREE_ONLY=1 run_zc_prov tokenreply sk-live_TESTKEY nemotron-3.5-lightning-free)"
+if [[ -f "$NSTATE/tokenreply-claude-settings.json" ]] && python3 - "$NSTATE/tokenreply-claude-settings.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+ids = [o["model"] for o in d["modelPicker"]["options"]]
+assert "nemotron-3.5-lightning-free" in ids, ids
+assert "glm-5.3-flash-free" in ids, ids
+assert "claude-haiku-5.5" not in ids, ids
+assert "text-embedding-4-free" not in ids, ids
+PY
+then pass "TokenReply treats -free ids as free and drops embeddings"
+else fail "TokenReply treats -free ids as free and drops embeddings" \
+     "unexpected rows in tokenreply settings"; fi
+
+# Inferway: the known free-daily-allowance model is free; chat-disabled rows go.
+out="$(ZC_FREE_ONLY=1 run_zc_prov inferway inferway_live_TEST qwen/qwen4-35b-a3b-uncensored)"
+if [[ -f "$NSTATE/inferway-claude-settings.json" ]] && python3 - "$NSTATE/inferway-claude-settings.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+ids = [o["model"] for o in d["modelPicker"]["options"]]
+assert ids == ["qwen/qwen4-35b-a3b-uncensored"], ids
+PY
+then pass "Inferway marks its free model free and drops chat-disabled rows"
+else fail "Inferway marks its free model free and drops chat-disabled rows" \
+     "unexpected rows in inferway settings"; fi
+
+out="$(ZC_FREE_ONLY=0 run_zc_prov inferway inferway_live_TEST qwen/qwen4-35b-a3b-uncensored)"
+if [[ -f "$NSTATE/inferway-claude-settings.json" ]] && python3 - "$NSTATE/inferway-claude-settings.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+ids = [o["model"] for o in d["modelPicker"]["options"]]
+assert "anthropic/claude-haiku-5.5" in ids, ids
+assert "meta/llama-embed" not in ids, ids
+PY
+then pass "Inferway shows its paid row and keeps chat-disabled rows out"
+else fail "Inferway shows its paid row and keeps chat-disabled rows out" \
+     "unexpected rows in inferway settings"; fi
+
+# Gemini: ids lose the models/ prefix, TTS/image/AQA are dropped, and since
+# Gemini publishes no prices free-only is lifted with a warning instead of
+# emptying the list.
+out="$(ZC_FREE_ONLY=1 run_zc_prov gemini AIzaTESTKEY gemini-3.5-flash-lite)"
+assert_contains "Gemini strips the models/ prefix" "gemini-3.5-flash-lite" \
+  "$(grep -o 'gemini-3.5-flash-lite' "$NSTATE/gemini-claude-settings.json" 2>/dev/null || true)"
+if [[ -f "$NSTATE/gemini-claude-settings.json" ]] && python3 - "$NSTATE/gemini-claude-settings.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+ids = [o["model"] for o in d["modelPicker"]["options"]]
+assert "gemini-3.5-flash-lite" in ids, ids
+assert "gemini-3.5-flash" in ids, ids
+assert "gemma-4-26b-a4b-it" in ids, ids
+assert "gemini-3.5-flash-tts" not in ids, ids
+assert "gemini-3.1-flash-image" not in ids, ids
+assert "aqa" not in ids, ids
+PY
+then pass "Gemini drops TTS, image and aqa ids after stripping models/"
+else fail "Gemini drops TTS, image and aqa ids after stripping models/" \
+     "unexpected rows in gemini settings"; fi
+
+err="$(ZC_FREE_ONLY=1 env -i HOME="$SBX" PATH="$ZCURL:/usr/bin:/bin" TERM=dumb \
+  ZYNU_CLAUDE_BIN="$STUB" ZYNU_CLAUDE_STATE_DIR="$(mktemp -d "$SBX/gemstate.XXXX")" \
+  ZYNU_CLAUDE_NO_UPDATE=1 ZYNU_CLAUDE_PROXY_URL="http://127.0.0.1:9" \
+  ZYNU_CLAUDE_PROVIDER=gemini ZYNU_CLAUDE_API_KEY=AIzaTESTKEY \
+  ZYNU_CLAUDE_MODEL=gemini-3.5-flash-lite "$ZC" --version 2>&1 >/dev/null)"
+assert_contains "Gemini lifts free-only with an explanation" \
+  "publishes no per-token prices" "$err"
+assert_contains "Gemini still starts on the full catalog" "Gemini" "$err"
+
+# W&B: priced n/a, all rows listed, free-only lifted rather than emptied.
+err="$(env -i HOME="$SBX" PATH="$ZCURL:/usr/bin:/bin" TERM=dumb \
+  ZYNU_CLAUDE_BIN="$STUB" ZYNU_CLAUDE_STATE_DIR="$(mktemp -d "$SBX/wbstate.XXXX")" \
+  ZYNU_CLAUDE_NO_UPDATE=1 ZYNU_CLAUDE_PROXY_URL="http://127.0.0.1:9" \
+  ZYNU_CLAUDE_FREE_ONLY=1 ZYNU_CLAUDE_PROVIDER=wandb \
+  ZYNU_CLAUDE_API_KEY=wandb_v1_TESTKEY \
+  ZYNU_CLAUDE_MODEL=deepseek-ai/DeepSeek-V4.1-Flash "$ZC" --version 2>&1 >/dev/null)"
+assert_contains "W&B lifts free-only with an explanation" \
+  "publishes no per-token prices" "$err"
+assert_contains "W&B still starts on the full catalog" "W&B" "$err"
+
+section "new provider wrappers: selection, keys and base urls"
+
+# Each of the seven was added on 2026-12-24. Selection here is pinned through
+# ZYNU_CLAUDE_PROVIDER so it measures that provider's own route and catalog.
+for pair in \
+  "deepai|deepai_live_TEST|deepai/glm-5.3-flash|DeepAI" \
+  "tokenrouter|sk-live_TESTKEY|deepseek/deepseek-v4.1-flash-1214-free|TokenRouter" \
+  "literouter|sk-live_TESTKEY|deepseek-flash-thinking:free|LiteRouter" \
+  "beatapi|sk-live_TESTKEY|deepseek-v4.1-flash-free|BeatAPI" \
+  "aihubmix|sk-live_TESTKEY|coding-glm-5-free|AIHubMix" \
+  "apinex|sk-apxTEST|free/deepseek-v4.1-flash|APInex" \
+  "sandbase|sk-live_TESTKEY|deepseek/deepseek-v4.1-flash:free|Sandbase"; do
+  IFS='|' read -r p key model title <<<"$pair"
+  out="$(ZC_FREE_ONLY=0 run_zc_prov "$p" "$key" "$model")"
+  assert_contains "$title runs through its own route" "MODEL=$model" "$out"
+  assert_contains "$title reaches the proxy" "BASE_URL=http://127.0.0.1:9" "$out"
+done
+
+# DeepAI is the one provider whose catalog and chat need api-key plus the lane
+# headers, and whose catalogue id keeps the deepai/ prefix on the wire only.
+grep -qF 'DEEPAI_INSTANCE_ID="00000000000000000000000000000000"' "$REPO/scripts/zynu-claude" \
+  && pass "DeepAI uses a 32-zero instance id" \
+  || fail "DeepAI uses a 32-zero instance id" "DEEPAI_INSTANCE_ID not 32 zeros"
+grep -qF 'api-key: $API_KEY' "$REPO/scripts/zynu-claude" \
+  && pass "DeepAI sends api-key, not bearer" \
+  || fail "DeepAI sends api-key, not bearer" "api-key header missing"
+grep -qF 'X-DeepAI-Code-Theos: 7' "$REPO/scripts/zynu-claude" \
+  && pass "DeepAI sends the Theos lane header" \
+  || fail "DeepAI sends the Theos lane header" "Theos header missing"
+grep -qF 'X-DeepAI-Code-Instance: $DEEPAI_INSTANCE_ID' "$REPO/scripts/zynu-claude" \
+  && pass "DeepAI sends the instance id header" \
+  || fail "DeepAI sends the instance id header" "instance header missing"
+grep -qF 'deepai_code/models' "$REPO/scripts/zynu-claude" \
+  && pass "DeepAI fetches its own /deepai_code/models catalog" \
+  || fail "DeepAI fetches its own /deepai_code/models catalog" "catalog path missing"
+grep -qF 'deepai_code/chat/completions' "$REPO/scripts/zynu-claude" \
+  && pass "DeepAI probes /deepai_code/chat/completions" \
+  || fail "DeepAI probes /deepai_code/chat/completions" "probe path missing"
+
+# Key shape pins the provider when ZYNU_CLAUDE_PROVIDER is absent.
+for pair in "deepai_live_TEST|DeepAI" "sk-apxTEST|APInex"; do
+  key="${pair%%|*}"; title="${pair#*|}"
+  err="$(env -i HOME="$SBX" PATH="$ZCURL:/usr/bin:/bin" TERM=dumb \
+    ZYNU_CLAUDE_BIN="$STUB" ZYNU_CLAUDE_STATE_DIR="$KSSTATE" ZYNU_CLAUDE_NO_UPDATE=1 \
+    ZYNU_CLAUDE_PROXY_URL="http://127.0.0.1:9" ZYNU_CLAUDE_FREE_ONLY=0 \
+    ZYNU_CLAUDE_API_KEY="$key" ZYNU_CLAUDE_MODEL=x "$ZC" --version 2>&1 >/dev/null)"
+  assert_contains "a key shaped like ${key%%_*} selects $title" "$title" "$err"
+done
+
+# A base URL also pins the provider it belongs to.
+for pair in "https://api.deepai.org|DeepAI" \
+            "https://api.tokenrouter.com|TokenRouter" \
+            "https://api.literouter.com|LiteRouter" \
+            "https://direct.beatapi.io|BeatAPI" \
+            "https://aihubmix.com|AIHubMix" \
+            "https://api.apinex.bond|APInex" \
+            "https://api.sandbase.ai|Sandbase"; do
+  base="${pair%%|*}"; title="${pair#*|}"
+  err="$(env -i HOME="$SBX" PATH="$ZCURL:/usr/bin:/bin" TERM=dumb \
+    ZYNU_CLAUDE_BIN="$STUB" ZYNU_CLAUDE_STATE_DIR="$KSSTATE" ZYNU_CLAUDE_NO_UPDATE=1 \
+    ZYNU_CLAUDE_PROXY_URL="http://127.0.0.1:9" ZYNU_CLAUDE_FREE_ONLY=0 \
+    ZYNU_CLAUDE_API_KEY=sk-live_TESTKEY ZYNU_CLAUDE_MODEL=x \
+    ZYNU_CLAUDE_BASE_URL="$base" "$ZC" --version 2>&1 >/dev/null)"
+  assert_contains "a base url at $base selects $title" "$title" "$err"
+done
+
+# modelPicker ids from a provider's own settings file, one per line.
+prov_ids() {
+  python3 - "$1" <<'PYIDS'
+import json, sys
+try:
+    d = json.load(open(sys.argv[1]))
+except Exception:
+    raise SystemExit(0)
+for o in d.get("modelPicker", {}).get("options", []):
+    print(o.get("model", ""))
+PYIDS
+}
+
+# DeepAI: free-only keeps the free Theos model only; audio and paid rows go.
+CSTATE="$SBX/state-deepai-new"
+out="$(ZC_STATE="$CSTATE" ZC_FREE_ONLY=1 \
+       run_zc_prov deepai deepai_live_TEST deepai/glm-5.3-flash)"
+assert_contains "DeepAI reports the catalogue output ceiling" "OUTPUT_CAP=8192" "$out"
+assert_contains "DeepAI's sub-1M model disables the 1M assumption" "NO_1M=1" "$out"
+if prov_ids "$CSTATE/deepai-claude-settings.json" | grep -qx 'deepai/glm-5.3-flash' &&
+   ! prov_ids "$CSTATE/deepai-claude-settings.json" | grep -qE 'audio-tts|glm-5.3-pro'; then
+  pass "DeepAI keeps its free model and drops audio and paid rows"
+else
+  fail "DeepAI keeps its free model and drops audio and paid rows" \
+       "rows: $(prov_ids "$CSTATE/deepai-claude-settings.json" | tr '\n' ' ')"
+fi
+out="$(ZC_STATE="$CSTATE" ZC_FREE_ONLY=0 \
+       run_zc_prov deepai deepai_live_TEST deepai/glm-5.3-flash)"
+if prov_ids "$CSTATE/deepai-claude-settings.json" | grep -qx 'deepai/glm-5.3-pro' &&
+   ! prov_ids "$CSTATE/deepai-claude-settings.json" | grep -q 'audio-tts'; then
+  pass "DeepAI shows paid rows when free-only is off; audio stays out"
+else
+  fail "DeepAI shows paid rows when free-only is off; audio stays out" \
+       "rows: $(prov_ids "$CSTATE/deepai-claude-settings.json" | tr '\n' ' ')"
+fi
+
+# TokenRouter: free ids carry -free or :free; the priced gpt row stays out when
+# free-only is on and returns when it is off.
+CSTATE="$SBX/state-tokenrouter-new"
+out="$(ZC_STATE="$CSTATE" ZC_FREE_ONLY=1 \
+       run_zc_prov tokenrouter sk-live_TESTKEY deepseek/deepseek-v4.1-flash-1214-free)"
+if prov_ids "$CSTATE/tokenrouter-claude-settings.json" | grep -qx 'deepseek/deepseek-v4.1-flash-1214-free' &&
+   prov_ids "$CSTATE/tokenrouter-claude-settings.json" | grep -qx 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free' &&
+   ! prov_ids "$CSTATE/tokenrouter-claude-settings.json" | grep -q 'openai/gpt-6-luna'; then
+  pass "TokenRouter keeps :free and -free rows when free-only is on"
+else
+  fail "TokenRouter keeps :free and -free rows when free-only is on" \
+       "rows: $(prov_ids "$CSTATE/tokenrouter-claude-settings.json" | tr '\n' ' ')"
+fi
+out="$(ZC_STATE="$CSTATE" ZC_FREE_ONLY=0 \
+       run_zc_prov tokenrouter sk-live_TESTKEY deepseek/deepseek-v4.1-flash-1214-free)"
+if prov_ids "$CSTATE/tokenrouter-claude-settings.json" | grep -qx 'openai/gpt-6-luna'; then
+  pass "TokenRouter shows its priced row when free-only is off"
+else
+  fail "TokenRouter shows its priced row when free-only is off" \
+       "rows: $(prov_ids "$CSTATE/tokenrouter-claude-settings.json" | tr '\n' ' ')"
+fi
+
+# LiteRouter: :free rows only under free-only; the :metered paid row returns
+# when free-only is off, and 200k context disables the 1M assumption.
+CSTATE="$SBX/state-literouter-new"
+out="$(ZC_STATE="$CSTATE" ZC_FREE_ONLY=1 \
+       run_zc_prov literouter sk-live_TESTKEY deepseek-flash-thinking:free)"
+assert_contains "LiteRouter's 200k model disables the 1M assumption" "NO_1M=1" "$out"
+if prov_ids "$CSTATE/literouter-claude-settings.json" | grep -qx 'deepseek-flash-thinking:free' &&
+   prov_ids "$CSTATE/literouter-claude-settings.json" | grep -qx 'glm-5.3-flash:free' &&
+   ! prov_ids "$CSTATE/literouter-claude-settings.json" | grep -q 'claude-sonnet-4.6:metered'; then
+  pass "LiteRouter keeps :free rows and drops :metered rows when free-only is on"
+else
+  fail "LiteRouter keeps :free rows and drops :metered rows when free-only is on" \
+       "rows: $(prov_ids "$CSTATE/literouter-claude-settings.json" | tr '\n' ' ')"
+fi
+out="$(ZC_STATE="$CSTATE" ZC_FREE_ONLY=0 \
+       run_zc_prov literouter sk-live_TESTKEY deepseek-flash-thinking:free)"
+if prov_ids "$CSTATE/literouter-claude-settings.json" | grep -qx 'claude-sonnet-4.6:metered'; then
+  pass "LiteRouter shows its :metered row when free-only is off"
+else
+  fail "LiteRouter shows its :metered row when free-only is off" \
+       "rows: $(prov_ids "$CSTATE/literouter-claude-settings.json" | tr '\n' ' ')"
+fi
+
+# BeatAPI: family=free rows are free; non-chat embed and family=tool stay out.
+CSTATE="$SBX/state-beatapi-new"
+out="$(ZC_STATE="$CSTATE" ZC_FREE_ONLY=1 \
+       run_zc_prov beatapi sk-live_TESTKEY deepseek-v4.1-flash-free)"
+if prov_ids "$CSTATE/beatapi-claude-settings.json" | grep -qx 'deepseek-v4.1-flash-free' &&
+   prov_ids "$CSTATE/beatapi-claude-settings.json" | grep -qx 'glm-5.3-flash-free' &&
+   ! prov_ids "$CSTATE/beatapi-claude-settings.json" | grep -qE 'claude-fable-5-1|embed-test'; then
+  pass "BeatAPI keeps family=free rows and drops paid and embed rows"
+else
+  fail "BeatAPI keeps family=free rows and drops paid and embed rows" \
+       "rows: $(prov_ids "$CSTATE/beatapi-claude-settings.json" | tr '\n' ' ')"
+fi
+out="$(ZC_STATE="$CSTATE" ZC_FREE_ONLY=0 \
+       run_zc_prov beatapi sk-live_TESTKEY deepseek-v4.1-flash-free)"
+if prov_ids "$CSTATE/beatapi-claude-settings.json" | grep -qx 'claude-fable-5-1' &&
+   ! prov_ids "$CSTATE/beatapi-claude-settings.json" | grep -q 'embed-test'; then
+  pass "BeatAPI shows its paid chat row when free-only is off; embed stays out"
+else
+  fail "BeatAPI shows its paid chat row when free-only is off; embed stays out" \
+       "rows: $(prov_ids "$CSTATE/beatapi-claude-settings.json" | tr '\n' ' ')"
+fi
+
+# AIHubMix: -free llm rows with a usable endpoint; placeholder, decision and
+# non-chat rows stay out.
+CSTATE="$SBX/state-aihubmix-new"
+out="$(ZC_STATE="$CSTATE" ZC_FREE_ONLY=1 \
+       run_zc_prov aihubmix sk-live_TESTKEY coding-glm-5-free)"
+assert_contains "AIHubMix's 131072 output ceiling is capped at 32768" "OUTPUT_CAP=32768" "$out"
+if prov_ids "$CSTATE/aihubmix-claude-settings.json" | grep -qx 'coding-glm-5-free' &&
+   prov_ids "$CSTATE/aihubmix-claude-settings.json" | grep -qx 'coding-glm-5.3-flash-free' &&
+   ! prov_ids "$CSTATE/aihubmix-claude-settings.json" | grep -qE 'glm-5.3-free|span-01-lite-free|paid-coding-model'; then
+  pass "AIHubMix keeps usable free llm rows and drops placeholders and decision rows"
+else
+  fail "AIHubMix keeps usable free llm rows and drops placeholders and decision rows" \
+       "rows: $(prov_ids "$CSTATE/aihubmix-claude-settings.json" | tr '\n' ' ')"
+fi
+out="$(ZC_STATE="$CSTATE" ZC_FREE_ONLY=0 \
+       run_zc_prov aihubmix sk-live_TESTKEY coding-glm-5-free)"
+if prov_ids "$CSTATE/aihubmix-claude-settings.json" | grep -qx 'paid-coding-model' &&
+   ! prov_ids "$CSTATE/aihubmix-claude-settings.json" | grep -q 'span-01-lite-free'; then
+  pass "AIHubMix shows its paid llm row when free-only is off; decision stays out"
+else
+  fail "AIHubMix shows its paid llm row when free-only is off; decision stays out" \
+       "rows: $(prov_ids "$CSTATE/aihubmix-claude-settings.json" | tr '\n' ' ')"
+fi
+
+# APInex: free/ aliases with allowFree=true; allowFree=false and tool-less
+# rows stay out, and the paid gemini row returns when free-only is off.
+CSTATE="$SBX/state-apinex-new"
+out="$(ZC_STATE="$CSTATE" ZC_FREE_ONLY=1 \
+       run_zc_prov apinex sk-apxTEST free/deepseek-v4.1-flash)"
+if prov_ids "$CSTATE/apinex-claude-settings.json" | grep -qx 'free/deepseek-v4.1-flash' &&
+   ! prov_ids "$CSTATE/apinex-claude-settings.json" | grep -qE 'free/hy4-flash|free/drex-v2.0|gemini-4-neon'; then
+  pass "APInex keeps allowFree rows and drops allowFree=false, tool-less and paid rows"
+else
+  fail "APInex keeps allowFree rows and drops allowFree=false, tool-less and paid rows" \
+       "rows: $(prov_ids "$CSTATE/apinex-claude-settings.json" | tr '\n' ' ')"
+fi
+out="$(ZC_STATE="$CSTATE" ZC_FREE_ONLY=0 \
+       run_zc_prov apinex sk-apxTEST free/deepseek-v4.1-flash)"
+if prov_ids "$CSTATE/apinex-claude-settings.json" | grep -qx 'gemini-4-neon'; then
+  pass "APInex shows its paid row when free-only is off"
+else
+  fail "APInex shows its paid row when free-only is off" \
+       "rows: $(prov_ids "$CSTATE/apinex-claude-settings.json" | tr '\n' ' ')"
+fi
+
+# Sandbase: the wire id is `name`; enabled llm chat rows only.
+CSTATE="$SBX/state-sandbase-new"
+out="$(ZC_STATE="$CSTATE" ZC_FREE_ONLY=1 \
+       run_zc_prov sandbase sk-live_TESTKEY deepseek/deepseek-v4.1-flash:free)"
+if prov_ids "$CSTATE/sandbase-claude-settings.json" | grep -qx 'deepseek/deepseek-v4.1-flash:free' &&
+   ! prov_ids "$CSTATE/sandbase-claude-settings.json" | grep -qE 'uuid-|vendor/paid-model|vendor/embed|vendor/disabled:free'; then
+  pass "Sandbase keeps enabled free chat rows and drops paid, embedding and disabled rows"
+else
+  fail "Sandbase keeps enabled free chat rows and drops paid, embedding and disabled rows" \
+       "rows: $(prov_ids "$CSTATE/sandbase-claude-settings.json" | tr '\n' ' ')"
+fi
+out="$(ZC_STATE="$CSTATE" ZC_FREE_ONLY=0 \
+       run_zc_prov sandbase sk-live_TESTKEY deepseek/deepseek-v4.1-flash:free)"
+if prov_ids "$CSTATE/sandbase-claude-settings.json" | grep -qx 'vendor/paid-model' &&
+   ! prov_ids "$CSTATE/sandbase-claude-settings.json" | grep -q 'vendor/embed'; then
+  pass "Sandbase shows its paid chat row when free-only is off; embedding stays out"
+else
+  fail "Sandbase shows its paid chat row when free-only is off; embedding stays out" \
+       "rows: $(prov_ids "$CSTATE/sandbase-claude-settings.json" | tr '\n' ' ')"
+fi
+
+# The installed per-provider wrapper and proxy must work as installed: the
+# wrapper pins the provider and its own proxy, and the proxy refuses another
+# provider name even when invoked directly.
+INST_DEEPAI="$SBX/.local/bin/zynu-deepai"
+if [[ -x "$INST_DEEPAI" && -x "$SBX/.local/bin/zynu-deepai-proxy" ]]; then
+  out="$(env -i HOME="$SBX" PATH="$ZCURL:/usr/bin:/bin" TERM=dumb \
+    ZYNU_CLAUDE_BIN="$STUB" ZYNU_CLAUDE_STATE_DIR="$SBX/state-inst-deepai" \
+    ZYNU_CLAUDE_NO_UPDATE=1 ZYNU_CLAUDE_PROXY_URL="http://127.0.0.1:9" \
+    ZYNU_CLAUDE_FREE_ONLY=0 DEEPAI_API_KEY=deepai_live_TEST \
+    ZYNU_CLAUDE_MODEL=deepai/glm-5.3-flash "$INST_DEEPAI" --version 2>/dev/null)"
+  assert_contains "the installed zynu-deepai wrapper selects DeepAI" \
+    "MODEL=deepai/glm-5.3-flash" "$out"
+
+  # A stale pin inherited from another provider session must not steer the
+  # wrapper: zynu-deepai launched with ZYNU_CLAUDE_PROVIDER=groq and a
+  # ZYNU_CLAUDE_PROXY_BIN pointing at Groq's proxy still selects DeepAI, starts
+  # DeepAI's own proxy and hands no ZYNU_CLAUDE_* variable to claude.
+  ISTATE="$SBX/state-inst-inherit"
+  out="$(env -i HOME="$SBX" PATH="$SBX/zcbin:/usr/bin:/bin" TERM=dumb \
+    ZYNU_CLAUDE_BIN="$STUB" ZYNU_CLAUDE_STATE_DIR="$ISTATE" \
+    ZYNU_CLAUDE_NO_UPDATE=1 ZYNU_CLAUDE_FREE_ONLY=0 \
+    ZYNU_CLAUDE_PROVIDER=groq \
+    ZYNU_CLAUDE_PROXY_BIN="$SBX/.local/bin/zynu-groq-proxy" \
+    DEEPAI_API_KEY=deepai_live_TEST \
+    ZYNU_CLAUDE_MODEL=deepai/glm-5.3-flash "$INST_DEEPAI" --version 2>/dev/null)"
+  assert_contains "an inherited provider pin does not steer the wrapper" \
+    "MODEL=deepai/glm-5.3-flash" "$out"
+  assert_contains "an inherited steering variable is not handed to the session" \
+    "ZYNUVARS=<>" "$out"
+  if grep -q '^PORT=' "$ISTATE/deepai-proxy.log" 2>/dev/null &&
+     [[ ! -e "$ISTATE/groq-proxy.log" ]]; then
+    pass "the wrapper starts its own proxy despite an inherited proxy pin"
+  else
+    fail "the wrapper starts its own proxy despite an inherited proxy pin" \
+         "deepai log: $(ls "$ISTATE" 2>/dev/null | tr '\n' ' ')"
+  fi
+  err="$(python3 "$SBX/.local/bin/zynu-deepai-proxy" --port 0 --provider groq 2>&1)"
+  rc=$?
+  if [[ "$rc" -ne 0 && "$err" == *"pinned to deepai"* ]]; then
+    pass "the installed zynu-deepai-proxy refuses another provider"
+  else
+    fail "the installed zynu-deepai-proxy refuses another provider" \
+         "rc=$rc err=$err"
+  fi
+
+  # Without ZYNU_CLAUDE_PROXY_URL the wrapper starts the provider's own proxy
+  # binary for the session. The log name is the provider's, and the loopback
+  # port proves that process bound and answered its health check.
+  RSTATE="$SBX/state-real-launch"
+  out="$(env -i HOME="$SBX" PATH="$SBX/zcbin:/usr/bin:/bin" TERM=dumb \
+    ZYNU_CLAUDE_BIN="$STUB" ZYNU_CLAUDE_STATE_DIR="$RSTATE" \
+    ZYNU_CLAUDE_NO_UPDATE=1 ZYNU_CLAUDE_FREE_ONLY=0 \
+    ZYNU_CLAUDE_PROVIDER=deepai ZYNU_CLAUDE_API_KEY=deepai_live_TEST \
+    ZYNU_CLAUDE_MODEL=deepai/glm-5.3-flash "$ZC" --version 2>/dev/null)"
+  assert_contains "a real launch binds a loopback proxy port" \
+    "BASE_URL=http://127.0.0.1:" "$out"
+  if grep -q '^PORT=' "$RSTATE/deepai-proxy.log" 2>/dev/null; then
+    pass "the real launch started DeepAI's own proxy process"
+  else
+    fail "the real launch started DeepAI's own proxy process" \
+         "no PORT= in $RSTATE/deepai-proxy.log"
+  fi
+else
+  fail "the installed sandbox has zynu-deepai and zynu-deepai-proxy" \
+       "files missing under $SBX/.local/bin"
+fi
+
+section "per-provider state does not intersect"
+
+SSTATE="$SBX/state-isolated"
+rm -rf "$SSTATE"
+# A first Numes run writes the legacy unsuffixed files only.
+ZC_STATE="$SSTATE" ZC_FREE_ONLY=0 run_zc_prov numes sk-live_TESTKEY deepseek/deepseek-v4.1-flash >/dev/null
+[[ -f "$SSTATE/last-model" ]] && pass "Numes remembers its pick in the legacy file" \
+  || fail "Numes remembers its pick in the legacy file" "last-model missing"
+[[ -e "$SSTATE/cantrust-last-model" ]] \
+  && fail "Numes does not write another provider's file" "cantrust-last-model exists" \
+  || pass "Numes does not write another provider's file"
+
+# Then CanTrust and Gemini runs write only their own suffixed files.
+ZC_STATE="$SSTATE" ZC_FREE_ONLY=0 run_zc_prov cantrust ctai_live_TEST deepseek/deepseek-v4.1-flash >/dev/null
+ZC_STATE="$SSTATE" ZC_FREE_ONLY=0 run_zc_prov gemini AIzaTESTKEY gemini-3.5-flash-lite >/dev/null
+[[ -f "$SSTATE/cantrust-last-model" && -f "$SSTATE/gemini-last-model" ]] \
+  && pass "each provider remembers its own model" \
+  || fail "each provider remembers its own model" "provider last-model file missing"
+assert_eq "Numes' remembered model is not overwritten by CanTrust" \
+  "deepseek/deepseek-v4.1-flash" "$(cat "$SSTATE/last-model" 2>/dev/null)"
+assert_eq "Gemini's settings file is its own" \
+  "gemini-3.5-flash,gemini-3.5-flash-lite,gemma-4-26b-a4b-it" \
+  "$(python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+print(",".join(o["model"] for o in d["modelPicker"]["options"]))
+' "$SSTATE/gemini-claude-settings.json" 2>/dev/null || true)"
+
+# A remembered free-only=0 for one provider does not switch it off for another.
+S2="$SBX/state-foiso"
+rm -rf "$S2"
+mkdir -p "$S2"
+printf '0\n' > "$S2/cantrust-free-only"
+ZC_STATE="$S2" ZC_FREE_ONLY=unset run_zc_prov cantrust ctai_live_TEST deepseek/deepseek-v4.1-flash >/dev/null
+if [[ -f "$S2/cantrust-claude-settings.json" ]] && python3 - "$S2/cantrust-claude-settings.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+ids = [o["model"] for o in d["modelPicker"]["options"]]
+assert "stepfun/step-5-preview" in ids, ids
+PY
+then pass "a provider's saved free-only=0 applies to that provider"
+else fail "a provider's saved free-only=0 applies to that provider" "paid row missing"; fi
+# ...while a different provider with no file still defaults to free-only.
+ZC_STATE="$S2" ZC_FREE_ONLY=unset run_zc_prov unorouter sk-live_TESTKEY gemini-2.5-flash:free >/dev/null
+if [[ -f "$S2/unorouter-claude-settings.json" ]] && python3 - "$S2/unorouter-claude-settings.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+ids = [o["model"] for o in d["modelPicker"]["options"]]
+assert "openai/gpt-6-luna" not in ids, ids
+assert "gemini-2.5-flash:free" in ids, ids
+PY
+then pass "another provider keeps its own default free-only=on"
+else fail "another provider keeps its own default free-only=on" "paid row leaked in"; fi
+
+section "proxy isolation across providers"
+
+# Every provider key in the environment must be unset before the proxy starts:
+# the proxy falls back to env keys when a request carries none, and a proxy
+# launched for one provider must not be able to read another's key.
+if grep -qF 'for _p in "${PROVIDERS_ALL[@]}"' "$REPO/scripts/zynu-claude" &&
+   grep -qF 'provider_key_var "$_p"' "$REPO/scripts/zynu-claude" &&
+   grep -qF 'unset "$_v"' "$REPO/scripts/zynu-claude"; then
+  pass "the proxy subprocess unsets every provider's key variable"
+else
+  fail "the proxy subprocess unsets every provider's key variable" \
+       "expected the PROVIDERS_ALL unset loop in start_proxy"
+fi
+
+# A keys file is per-provider input, not shared session state. It must never be
+# sourced: sourcing exports every provider's key into the wrapper, and the
+# claude process and every tool it starts inherit them. The dictating provider's
+# own line is still picked up, and the variables are gone before hand-off.
+KEYS_SBX="$SBX/keysfile"
+rm -rf "$KEYS_SBX"
+mkdir -p "$KEYS_SBX/state" "$KEYS_SBX/bin"
+cat > "$KEYS_SBX/api-keys.env" <<'EOF'
+# one line per provider
+export GROQ_API_KEY="gsk_live_TESTGROQ"
+DEEPAI_API_KEY='deepai_live_TESTDEEPAI'
+OPENROUTER_API_KEY = sk-or-live_TESTOR
+SANDBASE_API_KEY=sb_live_TESTSB
+NUMES_API_KEY=sk-live_TESTNUMES
+EOF
+cat > "$KEYS_SBX/bin/curl" <<'EOF'
+#!/usr/bin/env bash
+url=""
+for a in "$@"; do url="$a"; done
+case "$url" in
+  *api.groq.com/openai/v1/models*)
+    printf '{"data":[{"id":"test/model-1","context_length":200000,"pricing":{"prompt":"0","completion":"0"},"supported_parameters":["tools"]}]}\n200' ;;
+  *) printf '{"data":{"hash":"h","label":"sk-...","name":"t","disabled":false,"limit":25,"limit_remaining":10}}\n200' ;;
+esac
+EOF
+chmod +x "$KEYS_SBX/bin/curl"
+out="$(env -i HOME="$KEYS_SBX" PATH="$KEYS_SBX/bin:/usr/bin:/bin" TERM=dumb \
+  ZYNU_CLAUDE_BIN="$STUB" ZYNU_CLAUDE_STATE_DIR="$KEYS_SBX/state" \
+  ZYNU_CLAUDE_NO_UPDATE=1 ZYNU_CLAUDE_PROXY_URL="http://127.0.0.1:9" \
+  ZYNU_CLAUDE_FREE_ONLY=0 ZYNU_CLAUDE_KEYS_FILE="$KEYS_SBX/api-keys.env" \
+  ZYNU_CLAUDE_PROVIDER=groq ZYNU_CLAUDE_MODEL=test/model-1 \
+  "$ZC" --version 2>/dev/null)"
+assert_contains "the keys file supplies the selected provider's key" \
+  "TOKEN_HEAD=<gsk_live_T>" "$out"
+assert_contains "no provider key variable reaches the claude session" \
+  "PROVKEYS=<>" "$out"
+assert_lacks "another provider's key is not even loaded from the keys file" \
+  "DEEPAI_API_KEY" "$out"
+assert_lacks "the keys file is not sourced into the session" \
+  "OPENROUTER_API_KEY" "$out"
+# A key exported by the caller is used ahead of the keys file, and is still
+# removed from the session's environment before hand-off.
+out="$(env -i HOME="$KEYS_SBX" PATH="$KEYS_SBX/bin:/usr/bin:/bin" TERM=dumb \
+  ZYNU_CLAUDE_BIN="$STUB" ZYNU_CLAUDE_STATE_DIR="$KEYS_SBX/state-envkey" \
+  ZYNU_CLAUDE_NO_UPDATE=1 ZYNU_CLAUDE_PROXY_URL="http://127.0.0.1:9" \
+  ZYNU_CLAUDE_FREE_ONLY=0 ZYNU_CLAUDE_KEYS_FILE="$KEYS_SBX/api-keys.env" \
+  GROQ_API_KEY=gsk_live_ENVKEY \
+  ZYNU_CLAUDE_PROVIDER=groq ZYNU_CLAUDE_MODEL=test/model-1 \
+  "$ZC" --version 2>/dev/null)"
+assert_contains "the caller's own variable wins over the keys file" \
+  "TOKEN_HEAD=<gsk_live_E>" "$out"
+assert_contains "the caller's key variable is scrubbed before the session" \
+  "PROVKEYS=<>" "$out"
+# The staleness guard for the source: no `. "$KEYS_FILE"` or `source` remains.
+if grep -qE '^[[:space:]]*(\.|source)[[:space:]]+"?\$KEYS_FILE' "$REPO/scripts/zynu-claude"; then
+  fail "the wrapper never sources the keys file" "found a source of KEYS_FILE"
+else
+  pass "the wrapper never sources the keys file"
+fi
+
+# The explicit proxy override is honoured for a non-Numes provider too, rather
+# than only for Numes.
+err="$(env -i HOME="$SBX" PATH="$ZCURL:/usr/bin:/bin" TERM=dumb \
+  ZYNU_CLAUDE_BIN="$STUB" ZYNU_CLAUDE_STATE_DIR="$SBX/state-proxyiso" ZYNU_CLAUDE_NO_UPDATE=1 \
+  ZYNU_CLAUDE_PROXY_URL="http://127.0.0.1:9" ZYNU_CLAUDE_FREE_ONLY=0 \
+  ZYNU_CLAUDE_PROVIDER=cantrust ZYNU_CLAUDE_API_KEY=ctai_live_TEST \
+  ZYNU_CLAUDE_MODEL=deepseek/deepseek-v4.1-flash \
+  ZYNU_CLAUDE_VERBOSE=1 "$ZC" --version 2>&1 >/dev/null)"
+assert_contains "the proxy override is honoured for CanTrust" \
+  "endpoint: http://127.0.0.1:9" "$err"
+assert_lacks "the override is not reported as ignored" "ignoring ZYNU_CLAUDE_PROXY_URL" "$err"
+
+# The real proxy binary is launched per provider: one process per session with
+# the provider name passed through, never a shared global proxy.
+grep -qF -- '--provider "$PROVIDER"' "$REPO/scripts/zynu-claude" \
+  && pass "the wrapper passes its provider name to the proxy" \
+  || fail "the wrapper passes its provider name to the proxy" "--provider missing"
+
+# Each provider has its own executable wrapper and its own executable proxy,
+# and neither is a shared steerable file. The proxy pins its provider with
+# default_provider, so invoking it cannot drift to another provider's profile.
+missing_pair=""
+missing_pin=""
+for p in numes nvidia coarena tokenharbor openrouter kenari crowllm logfare groq \
+         cantrust unorouter tokenreply inferway gemini wandb deepai tokenrouter \
+         literouter beatapi aihubmix apinex sandbase; do
+  [[ -x "$REPO/scripts/wrappers/zynu-$p" ]] || missing_pair+=" wrapper:zynu-$p"
+  [[ -x "$REPO/scripts/proxies/zynu-$p-proxy" ]] || missing_pair+=" proxy:zynu-$p-proxy"
+  grep -qF "default_provider=\"$p\"" "$REPO/scripts/proxies/zynu-$p-proxy" 2>/dev/null \
+    || missing_pin+=" zynu-$p-proxy"
+done
+[[ -z "$missing_pair" ]] && pass "every provider has its own wrapper and proxy file" \
+  || fail "every provider has its own wrapper and proxy file" "missing:$missing_pair"
+[[ -z "$missing_pin" ]] && pass "every provider proxy pins its own default_provider" \
+  || fail "every provider proxy pins its own default_provider" "unpinned:$missing_pin"
+
+# A wrapper must always pin its own proxy binary. Guarding that assignment on
+# an inherited ZYNU_CLAUDE_PROXY_BIN lets a provider session started from
+# inside another provider's session reuse the other provider's proxy.
+bad_steer=""
+for p in numes nvidia coarena tokenharbor openrouter kenari crowllm logfare groq \
+         cantrust unorouter tokenreply inferway gemini wandb deepai tokenrouter \
+         literouter beatapi aihubmix apinex sandbase; do
+  w="$REPO/scripts/wrappers/zynu-$p"
+  if ! grep -qF 'ZYNU_CLAUDE_PROXY_BIN="$_proxy"' "$w" 2>/dev/null ||
+     grep -qF '${ZYNU_CLAUDE_PROXY_BIN:-}' "$w" 2>/dev/null; then
+    bad_steer+=" zynu-$p"
+  fi
+done
+[[ -z "$bad_steer" ]] && pass "every provider wrapper pins its own proxy unconditionally" \
+  || fail "every provider wrapper pins its own proxy unconditionally" "guarded:$bad_steer"
+
+# The per-provider proxies must be independently startable: point one at a
+# fake upstream and it serves that provider's profile without --provider.
 
 section "wrapper: failure modes"
 

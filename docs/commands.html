@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Commands · Zynu-Claude</title>
-<meta name="description" content="Every Zynu-Claude command: the wrapper, the per-provider shims, the browser, update and uninstall.">
+<meta name="description" content="Every Zynu-Claude command: the wrapper, the per-provider wrappers and proxy launchers, the browser, update and uninstall.">
 <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="assets/site.css">
 </head>
@@ -25,7 +25,7 @@
 
   <section class="section">
     <h2 id="wrapper">The wrapper</h2>
-    <p class="lead">One program, one provider at a time. The per-provider shims are the same program with the provider pinned.</p>
+    <p class="lead">One program, one provider at a time. Each provider has its own wrapper, which pins the provider and its own proxy launcher.</p>
     <div class="two">
       <div class="panel">
         <h3><code>zynu-claude</code></h3>
@@ -37,10 +37,14 @@ zynu-claude mcp add demo -- npx -y some-mcp</code></pre>
       </div>
       <div class="panel">
         <h3><code>zynu-&lt;provider&gt;</code></h3>
-        <p>The same program, provider pinned, menu skipped.</p>
+        <p>The same program, provider pinned, menu skipped. Each wrapper selects only its own <code>zynu-&lt;provider&gt;-proxy</code>, so two providers cannot share a proxy.</p>
         <pre><code>zynu-numes   zynu-nvidia   zynu-groq
 zynu-coarena zynu-tokenharbor zynu-openrouter
-zynu-kenari  zynu-crowllm  zynu-logfare</code></pre>
+zynu-kenari  zynu-crowllm  zynu-logfare
+zynu-cantrust zynu-unorouter zynu-tokenreply
+zynu-inferway zynu-gemini  zynu-wandb
+zynu-deepai  zynu-tokenrouter zynu-literouter
+zynu-beatapi zynu-aihubmix zynu-apinex zynu-sandbase</code></pre>
       </div>
     </div>
   </section>
@@ -78,12 +82,13 @@ zynu-browse stop</code></pre>
     <div class="three">
       <div class="panel">
         <h3><code>./install.sh</code></h3>
-        <p>Installs the command, proxy, shims, skills and browser engines.</p>
+        <p>Installs the command, the shared proxy engine, every provider wrapper and proxy launcher, skills and browser engines. In a terminal it asks yes or no before installing the bundled skills.</p>
         <dl class="kv">
           <dt>--dry-run</dt><dd>change nothing</dd>
           <dt>--uninstall</dt><dd>remove what it placed</dd>
           <dt>--force</dt><dd>overwrite edits, back up first</dd>
           <dt>--no-rc</dt><dd>leave your shell alone</dd>
+          <dt>--skills</dt><dd>install the skills without asking</dd>
           <dt>--no-skills</dt><dd>skip the skills</dd>
           <dt>--theme</dt><dd>install the Zynu palette</dd>
         </dl>
@@ -112,7 +117,7 @@ zynu-browse stop</code></pre>
         <tr><td><code>ZYNU_CLAUDE_PROVIDER</code></td><td>Pin a provider; skips the menu</td></tr>
         <tr><td><code>ZYNU_CLAUDE_API_KEY</code></td><td>Key to use; skips the prompt, never cached</td></tr>
         <tr><td><code>ZYNU_CLAUDE_MODEL</code></td><td>Pin a model id; skips the picker</td></tr>
-        <tr><td><code>ZYNU_CLAUDE_BASE_URL</code></td><td>Override the API root</td></tr>
+        <tr><td><code>ZYNU_CLAUDE_BASE_URL</code></td><td>Override the API root; another provider's host is refused</td></tr>
         <tr><td><code>ZYNU_CLAUDE_NO_PICKER=1</code></td><td>Leave <code>/model</code> alone</td></tr>
         <tr><td><code>ZYNU_CLAUDE_NO_UPDATE=1</code></td><td>Never auto-update</td></tr>
         <tr><td><code>ZYNU_CLAUDE_FREE_ONLY=1</code></td><td>Offer only free models</td></tr>

@@ -88,7 +88,9 @@ MARKER_BEGIN="# >>> zynu-claude >>>"
 MARKER_END="# <<< zynu-claude <<<"
 SKILLS_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills"
 
-PROVIDERS=(numes nvidia coarena tokenharbor openrouter kenari crowllm logfare groq)
+PROVIDERS=(numes nvidia coarena tokenharbor openrouter kenari crowllm logfare groq \
+           cantrust unorouter tokenreply inferway gemini wandb deepai tokenrouter \
+           literouter beatapi aihubmix apinex sandbase)
 
 say "uninstalling Zynu-Claude"
 (( DRY_RUN )) && warn "DRY RUN; nothing will be changed"
@@ -130,6 +132,7 @@ for f in zynu-claude zynu-claude-proxy zynu-claude-update.sh zynu-claude-update.
 done
 for p in "${PROVIDERS[@]}"; do
   remove_path "$BIN_DIR/zynu-$p"
+  remove_path "$BIN_DIR/zynu-$p-proxy"
 done
 
 # --- 3. the bundled skills (by name, so a user's own skill survives) ---------

@@ -36,8 +36,8 @@
         <h1>Claude Code, pointed at any provider.</h1>
         <p class="lede">
           Same flags, same subcommands, same interface as <code>claude</code>.
-          It routes the session at nine providers through one proxy each, and
-          absorbs rate limits before they reach the session.
+          It routes the session at twenty-two providers, each with its own wrapper and
+          proxy launcher, and absorbs rate limits before they reach the session.
         </p>
         <div class="install-line">
           <code>git clone https://github.com/izynu/Zynu-Claude &amp;&amp; cd Zynu-Claude &amp;&amp; ./install.sh</code>
@@ -47,7 +47,7 @@
           <a class="button" href="install.html">Install</a>
           <a class="quiet" href="features.html">How it works</a>
         </div>
-        <p class="hero-note">Linux, macOS and Windows. No daemon. No global export.</p>
+        <p class="hero-note">Linux, macOS and Windows (the Windows command routes to Numes). No daemon. No global export.</p>
       </div>
 
       <figure class="terminal land-term" aria-label="Example terminal session">
@@ -72,13 +72,17 @@
     </div>
   </section>
 
-  <!-- Provider strip: the nine, as a quiet row. -->
+  <!-- Provider strip: the twenty-two, as a quiet row. -->
   <section class="strip" aria-label="Providers">
     <div class="wrap">
       <p class="strip-label">Routes to</p>
       <ul class="strip-list">
         <li>Numes</li><li>NVIDIA</li><li>Groq</li><li>Coarena</li><li>TokenHarbor</li>
         <li>OpenRouter</li><li>Kenari</li><li>Crowllm</li><li>Logfare</li>
+        <li>CanTrust</li><li>UnoRouter</li><li>TokenReply</li><li>Inferway</li>
+        <li>Gemini</li><li>W&amp;B Inference</li>
+        <li>DeepAI</li><li>TokenRouter</li><li>LiteRouter</li>
+        <li>BeatAPI</li><li>AIHubMix</li><li>APInex</li><li>Sandbase</li>
       </ul>
     </div>
   </section>
@@ -119,7 +123,7 @@
       <li>
         <span class="n">1</span>
         <h3>Pick and probe</h3>
-        <p>Choose a provider, or pin one with a shim. The wrapper validates the key against that provider, not against a guess.</p>
+        <p>Choose a provider, or pin one with its own wrapper. Every provider has a separate wrapper and proxy launcher, and the wrapper validates the key against that provider, not against a guess.</p>
       </li>
       <li>
         <span class="n">2</span>

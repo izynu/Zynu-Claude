@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# zynu-inferway - run zynu-claude against Inferway through Inferway's own proxy.
+#
+# This is Inferway's provider-pinned wrapper: it pins ZYNU_CLAUDE_PROVIDER=inferway
+# and this provider's own proxy file (zynu-inferway-proxy), then hands every
+# argument verbatim to the shared zynu-claude runner. A Inferway session cannot
+# borrow another provider's proxy or key.
+# Configure the key with INFERWAY_API_KEY (inferway_live_...), or put it in
+# # ~/.config/zynu-claude/api-keys.env. Create one at
+# https://inferway.ai/console.
+#
+# Every provider at once is on the menu: run plain `zynu-claude`.
+
+_zc_src="${BASH_SOURCE[0]}"
+while [[ -L "$_zc_src" ]]; do
+  _zc_dir="$(cd -P -- "$(dirname -- "$_zc_src")" && pwd)"
+  _zc_src="$(readlink -- "$_zc_src")"
+  [[ "$_zc_src" != /* ]] && _zc_src="$_zc_dir/$_zc_src"
+done
+_self_dir="$(cd -P -- "$(dirname -- "$_zc_src")" && pwd)"
+
+_runner=""
+for _cand in "$_self_dir/zynu-claude" "$_self_dir/../zynu-claude"; do
+  if [[ -f "$_cand" ]]; then
+    _runner="$_cand"
+    break
+  fi
+done
+if [[ -z "$_runner" ]]; then
+  printf '[zynu-inferway] zynu-claude is not installed beside or above %s\n' "$_self_dir" >&2
+  exit 127
+fi
+
+_proxy=""
+for _cand in "$_self_dir/zynu-inferway-proxy" "$_self_dir/../proxies/zynu-inferway-proxy"; do
+  if [[ -f "$_cand" ]]; then
+    _proxy="$_cand"
+    break
+  fi
+done
+if [[ -z "$_proxy" ]]; then
+  printf '[zynu-inferway] the Inferway proxy is missing: expected zynu-inferway-proxy beside %s\n' "$_self_dir" >&2
+  exit 127
+fi
+
+ZYNU_CLAUDE_PROVIDER=inferway
+export ZYNU_CLAUDE_PROVIDER
+ZYNU_CLAUDE_PROXY_BIN="$_proxy"
+export ZYNU_CLAUDE_PROXY_BIN
+
+exec "$_runner" "$@"

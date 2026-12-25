@@ -109,6 +109,37 @@ LOGFARE_BASE_URL="https://logfare.ai"
 # proxy, which appends /chat/completions and /models verbatim, needs no special
 # case: https://api.groq.com/openai/v1/chat/completions is the real route.
 GROQ_BASE_URL="https://api.groq.com/openai/v1"
+# CanTrust serves its OpenAI surface under /v1 and its richer catalog under
+# /api/models; the base is the apex so both paths are reachable and the proxy
+# appends /v1/chat/completions itself.
+CANTRUST_BASE_URL="https://api.cantrustai.xyz"
+# UnoRouter serves Anthropic Messages natively at its apex, like OpenRouter.
+UNOROUTER_BASE_URL="https://api.unorouter.com"
+# TokenReply serves Anthropic Messages natively at its apex.
+TOKENREPLY_BASE_URL="https://api.tokenreply.com"
+# Inferway serves an OpenAI surface under /v1.
+INFERWAY_BASE_URL="https://api.inferway.ai/v1"
+# Gemini's OpenAI-compatible shim lives under /v1beta/openai; the proxy leaves
+# that suffix alone instead of appending /v1.
+GEMINI_BASE_URL="https://generativelanguage.googleapis.com/v1beta/openai"
+# DeepAI's code lane lives under /deepai_code, takes api-key (not Bearer) and
+# requires the Theos lane header plus a 32-zero instance id on both catalog and
+# chat. The monthly/$0 tier is the free daily Theos allowance.
+DEEPAI_BASE_URL="https://api.deepai.org"
+DEEPAI_CATALOG_URL="https://api.deepai.org/deepai_code/models"
+DEEPAI_INSTANCE_ID="00000000000000000000000000000000"
+# TokenRouter serves an OpenAI surface under /v1.
+TOKENROUTER_BASE_URL="https://api.tokenrouter.com"
+# LiteRouter, BeatAPI, AIHubMix, APInex and Sandbase all serve Anthropic
+# Messages natively at the listed apex (Claude Code appends /v1/messages).
+LITEROUTER_BASE_URL="https://api.literouter.com"
+BEATAPI_BASE_URL="https://direct.beatapi.io"
+# BeatAPI's direct host has no /v1/models; its public catalogue is served at the
+# sibling api host. Validation still probes the direct /v1/messages route.
+BEATAPI_CATALOG_URL="https://api.beatapi.io/v1/text/models"
+AIHUBMIX_BASE_URL="https://aihubmix.com"
+APINEX_BASE_URL="https://api.apinex.bond"
+SANDBASE_BASE_URL="https://api.sandbase.ai"
 
 # Providers whose API shape is a property of the provider, not a guess. Anything
 # not listed is OpenAI-compatible and needs the proxy. The native list was
@@ -116,7 +147,7 @@ GROQ_BASE_URL="https://api.groq.com/openai/v1"
 # /v1/messages request (message envelope, content blocks, tool_use).
 provider_kind() {
   case "${1:-numes}" in
-    coarena|tokenharbor|openrouter|kenari|crowllm|logfare)
+    coarena|tokenharbor|openrouter|kenari|crowllm|logfare|unorouter|tokenreply|literouter|beatapi|aihubmix|apinex|sandbase)
       printf 'anthropic' ;;
     *)
       printf 'openai' ;;
@@ -143,10 +174,9 @@ DEFAULT_MODEL_NVIDIA="nvidia/nemotron-3.5-lightning-30b-a3b"
 # Claude ids there answer 402 "not part of the free tier".
 DEFAULT_MODEL_COARENA="gpt-6-luna"
 DEFAULT_MODEL_TOKENHARBOR="mimo-v2.5:free"
-# W&B's inference host serves vendor-prefixed ids of this shape. The catalog
-# cannot be listed while the account is over quota, so this is the known id form
-# rather than a fetched one.
-DEFAULT_MODEL_WANDB="deepseek-ai/DeepSeek-V3.1"
+# W&B's inference host serves vendor-prefixed ids of this shape. Verified 200
+# with tools on 2026-12-24; this is the catalog's own id.
+DEFAULT_MODEL_WANDB="deepseek-ai/DeepSeek-V4.1-Flash"
 # OpenRouter's Anthropic surface lists ids in its own namespace —
 # `anthropic/<vendor>/<model>[:free][[1m]]` — and that exact string is what
 # /v1/messages accepts (the bare `<vendor>/<model>:free` form 429s or 404s).
@@ -168,6 +198,38 @@ DEFAULT_MODEL_LOGFARE="openai/gpt-6-luna"
 # Code; parse_catalog drops those. gpt-oss-120b is the tool-capable, reasoning-
 # enabled pick that also streams, verified 2026-11-25.
 DEFAULT_MODEL_GROQ="openai/gpt-oss-120b"
+# CanTrust's free tier marks `tier: "free"` in /api/models; this id was verified
+# 200 with tools on 2026-12-24.
+DEFAULT_MODEL_CANTRUST="deepseek/deepseek-v4.1-flash"
+# UnoRouter's Anthropic surface serves `:free` ids; verified 200 with tools.
+DEFAULT_MODEL_UNOROUTER="gemini-2.5-flash:free"
+# TokenReply's only verified working free id (the other -free ids answer 403
+# while their promotion is not running); verified 200 with tools.
+DEFAULT_MODEL_TOKENREPLY="nemotron-3.5-lightning-free"
+# Inferway admits one model on its free daily allowance; verified 200 with tools.
+DEFAULT_MODEL_INFERWAY="qwen/qwen4-35b-a3b-uncensored"
+# Gemini's current flash-lite id (2.5-flash and 3-flash are retired 404s);
+# verified 200 with tools and thought_signature round trip.
+DEFAULT_MODEL_GEMINI="gemini-3.5-flash-lite"
+# DeepAI's free daily Theos lane covers its GLM flash model; the catalogue id
+# keeps the "deepai/" namespace and the proxy strips it on the wire.
+DEFAULT_MODEL_DEEPAI="deepai/glm-5.3-flash"
+# TokenRouter's public list marks two free ids; this one is the public
+# OpenAI-compatible DeepSeek flash id.
+DEFAULT_MODEL_TOKENROUTER="deepseek/deepseek-v4.1-flash-1214-free"
+# LiteRouter advertises 61 :free models on its free-forever Basic tier; this is
+# the documented free DeepSeek flash example.
+DEFAULT_MODEL_LITEROUTER="deepseek-flash-thinking:free"
+# BeatAPI's free family lists three public ids; the DeepSeek flash is the
+# broadest-context, tool-capable default (the older deepseek-v4-flash-free is
+# stale and no longer listed).
+DEFAULT_MODEL_BEATAPI="deepseek-v4.1-flash-free"
+# AIHubMix's free trial includes coding-glm-5-free on the claude_api endpoint.
+DEFAULT_MODEL_AIHUBMIX="coding-glm-5-free"
+# APInex's free/ prefix with allowFree=true is the $0 surface; 15 RPM default.
+DEFAULT_MODEL_APINEX="free/deepseek-v4.1-flash"
+# Sandbase's only free LLM rows are the DeepSeek V4.1 Flash :free entries.
+DEFAULT_MODEL_SANDBASE="deepseek/deepseek-v4.1-flash:free"
 
 provider_label() {
   case "${1:-numes}" in
@@ -181,6 +243,18 @@ provider_label() {
     wandb)       printf 'W&B' ;;
     logfare)     printf 'Logfare' ;;
     groq)        printf 'Groq' ;;
+    cantrust)    printf 'CanTrust' ;;
+    unorouter)   printf 'UnoRouter' ;;
+    tokenreply)  printf 'TokenReply' ;;
+    inferway)    printf 'Inferway' ;;
+    gemini)      printf 'Gemini' ;;
+    deepai)      printf 'DeepAI' ;;
+    tokenrouter) printf 'TokenRouter' ;;
+    literouter)  printf 'LiteRouter' ;;
+    beatapi)     printf 'BeatAPI' ;;
+    aihubmix)    printf 'AIHubMix' ;;
+    apinex)      printf 'APInex' ;;
+    sandbase)    printf 'Sandbase' ;;
     *)        printf '%s' "$1" ;;
   esac
 }
@@ -196,6 +270,18 @@ provider_base_url() {
     crowllm) printf '%s' "$CROWLLM_BASE_URL" ;;
     logfare) printf '%s' "$LOGFARE_BASE_URL" ;;
     groq)    printf '%s' "$GROQ_BASE_URL" ;;
+    cantrust) printf '%s' "$CANTRUST_BASE_URL" ;;
+    unorouter) printf '%s' "$UNOROUTER_BASE_URL" ;;
+    tokenreply) printf '%s' "$TOKENREPLY_BASE_URL" ;;
+    inferway) printf '%s' "$INFERWAY_BASE_URL" ;;
+    gemini)  printf '%s' "$GEMINI_BASE_URL" ;;
+    deepai)  printf '%s' "$DEEPAI_BASE_URL" ;;
+    tokenrouter) printf '%s' "$TOKENROUTER_BASE_URL" ;;
+    literouter)  printf '%s' "$LITEROUTER_BASE_URL" ;;
+    beatapi)     printf '%s' "$BEATAPI_BASE_URL" ;;
+    aihubmix)    printf '%s' "$AIHUBMIX_BASE_URL" ;;
+    apinex)      printf '%s' "$APINEX_BASE_URL" ;;
+    sandbase)    printf '%s' "$SANDBASE_BASE_URL" ;;
     *)       printf '%s' "$NUMES_BASE_URL" ;;
   esac
 }
@@ -208,8 +294,32 @@ provider_base_url() {
 # to suit one caller.
 provider_models_path() {
   case "${1:-numes}" in
-    numes|groq) printf '/models' ;;
-    *)          printf '/v1/models' ;;
+    numes|nvidia|groq|inferway|gemini) printf '/models' ;;
+    deepai)            printf '/deepai_code/models' ;;
+    aihubmix)          printf '/api/v1/models' ;;
+    tokenrouter|literouter|beatapi|apinex|sandbase) printf '/v1/models' ;;
+    cantrust)          printf '/api/models' ;;
+    *)                 printf '/v1/models' ;;
+  esac
+}
+
+# Some providers publish their live catalogue on a different URL than the
+# endpoints a client calls. BeatAPI's direct /v1/models is a 404; the nested
+# {"data":{"data":[...]}} catalogue lives at api.beatapi.io/v1/text/models.
+# Returns a full URL when overridden, or fails so callers use models_path.
+provider_catalog_url() {
+  case "${1:-${PROVIDER:-numes}}" in
+    beatapi) printf '%s' "$BEATAPI_CATALOG_URL"; return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# Whether a provider's catalog omits per-token prices. There free-only cannot
+# be decided, so the filter must be lifted rather than emptying the list.
+provider_omits_prices() {
+  case "${1:-${PROVIDER:-numes}}" in
+    nvidia|gemini|wandb) return 0 ;;
+    *) return 1 ;;
   esac
 }
 provider_key_file() {
@@ -227,6 +337,18 @@ provider_default_model() {
     crowllm) printf '%s' "$DEFAULT_MODEL_CROWLLM" ;;
     logfare) printf '%s' "$DEFAULT_MODEL_LOGFARE" ;;
     groq)    printf '%s' "$DEFAULT_MODEL_GROQ" ;;
+    cantrust) printf '%s' "$DEFAULT_MODEL_CANTRUST" ;;
+    unorouter) printf '%s' "$DEFAULT_MODEL_UNOROUTER" ;;
+    tokenreply) printf '%s' "$DEFAULT_MODEL_TOKENREPLY" ;;
+    inferway) printf '%s' "$DEFAULT_MODEL_INFERWAY" ;;
+    gemini)  printf '%s' "$DEFAULT_MODEL_GEMINI" ;;
+    deepai)  printf '%s' "$DEFAULT_MODEL_DEEPAI" ;;
+    tokenrouter) printf '%s' "$DEFAULT_MODEL_TOKENROUTER" ;;
+    literouter)  printf '%s' "$DEFAULT_MODEL_LITEROUTER" ;;
+    beatapi)     printf '%s' "$DEFAULT_MODEL_BEATAPI" ;;
+    aihubmix)    printf '%s' "$DEFAULT_MODEL_AIHUBMIX" ;;
+    apinex)      printf '%s' "$DEFAULT_MODEL_APINEX" ;;
+    sandbase)    printf '%s' "$DEFAULT_MODEL_SANDBASE" ;;
     *)       printf '%s' "$DEFAULT_MODEL_NUMES" ;;
   esac
 }
@@ -244,6 +366,18 @@ provider_key_var() {
     crowllm) printf 'CROWLLM_API_KEY' ;;
     logfare) printf 'LOGFARE_API_KEY' ;;
     groq)    printf 'GROQ_API_KEY' ;;
+    cantrust) printf 'CANTRUST_API_KEY' ;;
+    unorouter) printf 'UNOROUTER_API_KEY' ;;
+    tokenreply) printf 'TOKENREPLY_API_KEY' ;;
+    inferway) printf 'INFERWAY_API_KEY' ;;
+    gemini)  printf 'GEMINI_API_KEY' ;;
+    deepai)  printf 'DEEPAI_API_KEY' ;;
+    tokenrouter) printf 'TOKENROUTER_API_KEY' ;;
+    literouter)  printf 'LITEROUTER_API_KEY' ;;
+    beatapi)     printf 'BEATAPI_API_KEY' ;;
+    aihubmix)    printf 'AIHUBMIX_API_KEY' ;;
+    apinex)      printf 'APINEX_API_KEY' ;;
+    sandbase)    printf 'SANDBASE_API_KEY' ;;
     *)        printf 'NUMES_API_KEY' ;;
   esac
 }
@@ -263,21 +397,168 @@ provider_keys_url() {
     crowllm) printf 'https://crowllm.com' ;;
     logfare) printf 'https://logfare.ai/dashboard' ;;
     groq)    printf 'https://console.groq.com/keys' ;;
+    cantrust) printf 'https://cantrustai.xyz' ;;
+    unorouter) printf 'https://unorouter.com' ;;
+    tokenreply) printf 'https://tokenreply.com' ;;
+    inferway) printf 'https://inferway.ai/console' ;;
+    gemini)  printf 'https://aistudio.google.com/apikey' ;;
+    deepai)  printf 'https://deepai.org/account/api-keys' ;;
+    tokenrouter) printf 'https://www.tokenrouter.com' ;;
+    literouter)  printf 'https://docs.literouter.com' ;;
+    beatapi)     printf 'https://beatapi.io' ;;
+    aihubmix)    printf 'https://aihubmix.com' ;;
+    apinex)      printf 'https://apinex.bond/register' ;;
+    sandbase)    printf 'https://www.sandbase.ai/docs' ;;
     *)        printf 'https://numes.ai/dashboard/keys' ;;
   esac
 }
 
 # Every provider this package knows, in menu order. Adding one means adding a
 # row here plus its base URL, kind, key variable and default model above.
-# wandb is deliberately absent: its inference host answers HTTP 402
-# insufficient_quota on every route, so the menu entry and zynu-wandb alias could
-# never start a session. Its accessor cases and ~/.local/bin/zynu-wandb are left
-# in place; the wrapper now fails with the named-provider error instead.
-PROVIDERS_ALL=(numes nvidia coarena tokenharbor openrouter kenari crowllm logfare groq)
+# wandb was re-enabled on 2026-12-24 after a live probe answered 200 with tools
+# on deepseek-ai/DeepSeek-V4.1-Flash.
+PROVIDERS_ALL=(numes nvidia coarena tokenharbor openrouter kenari crowllm logfare groq cantrust unorouter tokenreply inferway gemini wandb deepai tokenrouter literouter beatapi aihubmix apinex sandbase)
 
 # Set by choose_provider. Kept separate from BASE_URL because the base URL can
 # still be overridden without changing which provider's rules apply.
 PROVIDER_DEFAULT="numes"
+
+# Lower-case host from an http(s) URL, or empty when the value is not one.
+# Hosts, not substrings of the whole URL, decide which provider a base URL
+# names: a path or query that happens to contain "numes" must not redirect a
+# key to another host.
+url_host() {
+  local u="${1:-}" host
+  case "$u" in
+    http://*|https://*) ;;
+    *) return 0 ;;
+  esac
+  u="${u#*://}"
+  u="${u%%/*}"
+  u="${u%%\?*}"
+  u="${u%%\#*}"
+  u="${u##*@}"
+  case "$u" in
+    \[*)
+      host="${u#\[}"
+      host="${host%%\]*}" ;;
+    *:*)
+      host="${u%%:*}" ;;
+    *)
+      host="$u" ;;
+  esac
+  host="$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')"
+  # A trailing root dot (api.groq.com.) is the same host; strip it so the
+  # host-ownership guard cannot be bypassed by pasting one.
+  while [[ "$host" == *. ]]; do host="${host%.}"; done
+  printf '%s' "$host"
+}
+
+# Which provider owns a host, by its registered domain. Unknown hosts belong
+# to nobody and need an explicit provider before a key is sent there.
+provider_for_host() {
+  local host="${1:-}"
+  [[ -n "$host" ]] || return 0
+  while [[ "$host" == *. ]]; do host="${host%.}"; done
+  case "$host" in
+    numes.ai|*.numes.ai) printf 'numes' ;;
+    nvidia.com|*.nvidia.com) printf 'nvidia' ;;
+    coarena.ai|*.coarena.ai) printf 'coarena' ;;
+    tokenharbor.ai|*.tokenharbor.ai) printf 'tokenharbor' ;;
+    openrouter.ai|*.openrouter.ai) printf 'openrouter' ;;
+    kenari.id|*.kenari.id) printf 'kenari' ;;
+    crowllm.com|*.crowllm.com) printf 'crowllm' ;;
+    logfare.ai|*.logfare.ai) printf 'logfare' ;;
+    groq.com|*.groq.com) printf 'groq' ;;
+    cantrustai.xyz|*.cantrustai.xyz) printf 'cantrust' ;;
+    unorouter.com|*.unorouter.com) printf 'unorouter' ;;
+    tokenreply.com|*.tokenreply.com) printf 'tokenreply' ;;
+    inferway.ai|*.inferway.ai) printf 'inferway' ;;
+    generativelanguage.googleapis.com) printf 'gemini' ;;
+    wandb.ai|*.wandb.ai) printf 'wandb' ;;
+    deepai.org|*.deepai.org) printf 'deepai' ;;
+    tokenrouter.com|*.tokenrouter.com) printf 'tokenrouter' ;;
+    literouter.com|*.literouter.com) printf 'literouter' ;;
+    beatapi.io|*.beatapi.io) printf 'beatapi' ;;
+    aihubmix.com|*.aihubmix.com) printf 'aihubmix' ;;
+    apinex.bond|*.apinex.bond) printf 'apinex' ;;
+    sandbase.ai|*.sandbase.ai) printf 'sandbase' ;;
+    *) return 0 ;;
+  esac
+}
+
+# The provider whose issued keys have this recognisable prefix, or empty.
+# Only prefixes unique to one provider are listed: a bare sk-... key is
+# shared by several providers and needs an explicit provider or wrapper.
+key_shape_provider() {
+  case "${1:-}" in
+    nvapi-*)    printf 'nvidia' ;;
+    coa_*)      printf 'coarena' ;;
+    thk_*)      printf 'tokenharbor' ;;
+    sk-or-*)    printf 'openrouter' ;;
+    wandb_*)    printf 'wandb' ;;
+    kn-*)       printf 'kenari' ;;
+    lfu_*)      printf 'logfare' ;;
+    gsk_*)      printf 'groq' ;;
+    ctai_*)     printf 'cantrust' ;;
+    inferway_*) printf 'inferway' ;;
+    AQ.*|AIza*) printf 'gemini' ;;
+    deepai_*)   printf 'deepai' ;;
+    sk-apx*)    printf 'apinex' ;;
+    sk-numes-*) printf 'numes' ;;
+  esac
+}
+
+# Refuse a credential that visibly belongs to another provider rather than
+# sending it to the active provider and reporting the 401 as a broken key.
+# lfa_ is a Logfare app id, not a key, and gets its own message.
+check_key_shape() {
+  local k="${1:-${API_KEY:-}}" owner pv
+  [[ -n "$k" ]] || return 0
+  if [[ "$k" == lfa_* ]]; then
+    die "that is a Logfare app ID (lfa_...), not an API key.
+       Logfare keys start with lfu_; create one at $(provider_keys_url logfare)."
+  fi
+  owner="$(key_shape_provider "$k")"
+  [[ -n "$owner" ]] || return 0
+  [[ -z "${PROVIDER:-}" || "$owner" == "$PROVIDER" ]] && return 0
+  pv="$(provider_key_var "$owner")"
+  die "that is a $(provider_label "$owner") key, not a $(provider_label "$PROVIDER") one.
+       Use zynu-$owner (or export $pv) for that key, or set ZYNU_CLAUDE_PROVIDER=$owner."
+}
+
+# Validate ZYNU_CLAUDE_BASE_URL before any key or request uses it. A known
+# provider host must match the selected provider; an unknown custom host is
+# accepted only when the caller pinned the provider explicitly, so a stray
+# environment variable cannot route an implicit provider's key elsewhere.
+validate_base_url() {
+  local u="${1:-}" rest auth host owner
+  [[ -n "$u" ]] || return 0
+  case "$u" in
+    http://*|https://*) ;;
+    *) die "ZYNU_CLAUDE_BASE_URL must start with http:// or https://." ;;
+  esac
+  case "$u" in
+    *[[:space:]]*) die "ZYNU_CLAUDE_BASE_URL must not contain whitespace." ;;
+  esac
+  rest="${u#*://}"
+  auth="${rest%%/*}"
+  [[ -n "$auth" ]] || die "ZYNU_CLAUDE_BASE_URL has no host."
+  [[ "$auth" != *@* ]] || die "ZYNU_CLAUDE_BASE_URL must not embed credentials.
+       Use the provider's key variable or wrapper for authentication."
+  host="$(url_host "$u")"
+  [[ -n "$host" ]] || die "ZYNU_CLAUDE_BASE_URL has no host."
+  owner="$(provider_for_host "$host")"
+  if [[ -n "$owner" && "$owner" != "$PROVIDER" ]]; then
+    die "ZYNU_CLAUDE_BASE_URL names the $(provider_label "$owner") route, but this run is set to $(provider_label "$PROVIDER").
+       Use zynu-$owner for that route, or clear ZYNU_CLAUDE_BASE_URL."
+  fi
+  if [[ -z "$owner" && -z "${ZYNU_CLAUDE_PROVIDER:-}" ]]; then
+    die "ZYNU_CLAUDE_BASE_URL points at an unknown host ($host).
+       Set ZYNU_CLAUDE_PROVIDER or use zynu-<provider> to confirm which provider's key may be sent there,
+       or clear ZYNU_CLAUDE_BASE_URL."
+  fi
+}
 
 provider_is_known() {
   local p
@@ -304,43 +585,31 @@ choose_provider() {
   # before anything is written or fetched.
   if [[ -n "$PROVIDER" ]]; then
     if ! provider_is_known "$PROVIDER"; then
-      if [[ "$PROVIDER" == wandb ]]; then
-        die "W&B is no longer routed: api.inference.wandb.ai answers HTTP 402
-       insufficient_quota on every endpoint. Pick another provider: ${PROVIDERS_ALL[*]}"
-      fi
       die "unknown ZYNU_CLAUDE_PROVIDER: $PROVIDER.
        Known providers: ${PROVIDERS_ALL[*]}"
     fi
     return 0
   fi
 
-  # Clues that pin the provider without asking: a base URL, or a key whose shape
-  # only one provider issues.
-  case "$BASE_URL_EXPLICIT" in
-    *integrate.api.nvidia*) PROVIDER=nvidia;  return 0 ;;
-    *api.numes*)            PROVIDER=numes;   return 0 ;;
-    *coarena*)              PROVIDER=coarena; return 0 ;;
-    *tokenharbor*)          PROVIDER=tokenharbor; return 0 ;;
-    *openrouter*)           PROVIDER=openrouter; return 0 ;;
-    *kenari*)               PROVIDER=kenari;   return 0 ;;
-    *crowllm*)              PROVIDER=crowllm; return 0 ;;
-    *inference.wandb*)      PROVIDER=wandb;   return 0 ;;
-    *logfare*)              PROVIDER=logfare; return 0 ;;
-    *api.groq.com*)         PROVIDER=groq;   return 0 ;;
-  esac
+  # Clues that pin the provider without asking: a base URL on a provider's
+  # own host, or a key whose shape only one provider issues.
+  if [[ -n "$BASE_URL_EXPLICIT" ]]; then
+    local base_owner
+    base_owner="$(provider_for_host "$(url_host "$BASE_URL_EXPLICIT")")"
+    if [[ -n "$base_owner" ]]; then
+      PROVIDER="$base_owner"
+      return 0
+    fi
+  fi
   # Test the key the USER supplied, not $API_KEY: after an attempt $API_KEY
   # holds whichever provider's credential was loaded for it, so testing that
   # would silently re-select the provider we just failed on, forever.
-  case "$API_KEY_FROM_ENV" in
-    nvapi-*)  PROVIDER=nvidia;  return 0 ;;
-    coa_*)    PROVIDER=coarena; return 0 ;;
-    thk_*)    PROVIDER=tokenharbor; return 0 ;;
-    sk-or-*)  PROVIDER=openrouter; return 0 ;;
-    wandb_*)  PROVIDER=wandb;   return 0 ;;
-    kn-*)     PROVIDER=kenari;  return 0 ;;
-    lfu_*)    PROVIDER=logfare; return 0 ;;
-    gsk_*)    PROVIDER=groq;    return 0 ;;
-  esac
+  local key_owner
+  key_owner="$(key_shape_provider "$API_KEY_FROM_ENV")"
+  if [[ -n "$key_owner" ]]; then
+    PROVIDER="$key_owner"
+    return 0
+  fi
 
   # The remembered provider decides the DEFAULT, not the answer: the menu is
   # still shown so the choice stays visible and one keystroke away. A script
@@ -392,7 +661,7 @@ choose_provider() {
 
   local back_n=$(( ${#names[@]} + 1 ))
   # The number column is as wide as the widest NUMBER, not as wide as the row
-  # count: with nine providers and a back row the widest number is "10", so two
+  # count: with fifteen providers and a back row the widest number is "16", so two
   # columns. Sizing it to the count indented every row by nine columns.
   local width_n="${#back_n}"
   while :; do
@@ -484,7 +753,10 @@ quit_menu() {
 # provider and forget cached catalogs, so the next launch is a clean slate. Keys
 # are deliberately untouched — re-pasting eight keys is not a "refresh".
 reset_remembered_state() {
-  rm -f -- "$LAST_MODEL_FILE" "$PROVIDER_FILE" "$FREE_ONLY_FILE" 2>/dev/null || true
+  rm -f -- "$PROVIDER_FILE" 2>/dev/null || true
+  rm -f -- "$STATE_DIR"/last-model "$STATE_DIR"/free-only 2>/dev/null || true
+  rm -f -- "$STATE_DIR"/*-last-model "$STATE_DIR"/*-free-only 2>/dev/null || true
+  rm -f -- "$STATE_DIR"/claude-settings.json "$STATE_DIR"/*-claude-settings.json 2>/dev/null || true
   rm -f -- "$STATE_DIR"/reachable-* 2>/dev/null || true
   info "forgot the remembered provider, model and free-only setting (keys kept)."
 }
@@ -501,10 +773,16 @@ remember_provider() {
 BASE_URL=""
 
 STATE_DIR="${ZYNU_CLAUDE_STATE_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/zynu-claude}"
-LAST_MODEL_FILE="$STATE_DIR/last-model"
 PROVIDER_FILE="$STATE_DIR/provider"
-SETTINGS_FILE="$STATE_DIR/claude-settings.json"
-FREE_ONLY_FILE="$STATE_DIR/free-only"
+# Per-provider state files are derived from $PROVIDER in prepare_provider().
+# Numes keeps the legacy unsuffixed paths so existing installs and tests keep
+# their saved pick; every other provider gets its own suffixed copies so one
+# provider's last model, free-only choice or modelPicker settings never leak
+# into another. These initial values are only for code that runs before a
+# provider is chosen.
+LAST_MODEL_FILE=""
+SETTINGS_FILE=""
+FREE_ONLY_FILE=""
 # The PostToolUse compressor. It is a sibling of this script, so a relocated or
 # symlinked install still finds it, and it is Python because it re-implements a
 # rule that lives in Python in Lanthorn.
@@ -513,21 +791,10 @@ COMPRESS_HOOK="$_self_dir/zynu-compress-hook"
 # Free-only is ON unless something says otherwise. The whole point of this route
 # is running on the $0 catalogue, so the default is the cheap one and the escape
 # hatch is explicit: ZYNU_CLAUDE_FREE_ONLY=0 for one run, or `f` in the picker to
-# remember it. Order, first hit wins: the environment, then the stored file, then
-# the default. The file only has to store "0" to matter now, so a saved "off"
-# still survives — reading it only for "1" would silently re-enable the filter
-# on the next launch.
-if [[ -z "${ZYNU_CLAUDE_FREE_ONLY:-}" ]]; then
-  _stored_fo=""
-  if [[ -r "$FREE_ONLY_FILE" ]]; then
-    _stored_fo="$(tr -d ' \t\r\n' <"$FREE_ONLY_FILE" 2>/dev/null || true)"
-  fi
-  case "$_stored_fo" in
-    0) export ZYNU_CLAUDE_FREE_ONLY=0 ;;
-    *) export ZYNU_CLAUDE_FREE_ONLY=1 ;;
-  esac
-  unset _stored_fo
-fi
+# remember it. Whether the environment pinned it is remembered here so the
+# per-provider file is read only when the user did not set the variable.
+_FREE_ONLY_FROM_ENV=0
+[[ -n "${ZYNU_CLAUDE_FREE_ONLY:-}" ]] && _FREE_ONLY_FROM_ENV=1
 
 CLAUDE_BIN="${ZYNU_CLAUDE_BIN:-$(command -v claude 2>/dev/null || true)}"
 
@@ -538,7 +805,25 @@ if [[ -z "$PYTHON" ]]; then
   PYTHON="$(command -v python3 2>/dev/null || command -v python 2>/dev/null || true)"
 fi
 
+# The shared engine, used when a provider has no dedicated proxy file beside
+# the wrapper. Every provider now ships its own launcher (zynu-<provider>-proxy,
+# see scripts/proxies/), which pins the provider profile and refuses another
+# provider's name; start_proxy prefers that file when it is present.
 PROXY_BIN="${ZYNU_CLAUDE_PROXY_BIN:-$_self_dir/zynu-claude-proxy}"
+
+# Some hosted lanes bind a request to the machine id (DeepAI's
+# X-DeepAI-Code-Machine). Hash the host id once if present; empty means the
+# provider does not get the header rather than an invented value.
+MACHINE_ID=""
+for _mid_file in /etc/machine-id /var/lib/dbus/machine-id; do
+  if [[ -r "$_mid_file" ]]; then
+    if [[ -n "$PYTHON" ]]; then
+      MACHINE_ID="$("$PYTHON" -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1], encoding="utf-8").read().strip().lower().encode("utf-8")).hexdigest())' "$_mid_file" 2>/dev/null || true)"
+    fi
+    break
+  fi
+done
+unset _mid_file
 
 # All diagnostics go to stderr: `zynu-claude -p "x" --output-format json | jq`
 # must stay parseable, and the model menu must not pollute stdout either. The
@@ -718,13 +1003,44 @@ sanitize() {
 
 # The keys file holds one export per provider. It is read so a provider's
 # conventional variable (COARENA_API_KEY, TOKENHARBOR_API_KEY, …) is available
-# without the caller exporting eight things. Not a secret store of its own — the
-# file is mode 600 and lives outside the repo.
+# without the caller exporting eight things. It is parsed, never sourced: a
+# sourced file would export every provider's key into this process and from
+# there into the session and every tool it starts. Not a secret store of its
+# own: mode 600 and outside the repo.
 KEYS_FILE="${ZYNU_CLAUDE_KEYS_FILE:-$HOME/.config/zynu-claude/api-keys.env}"
-if [[ -r "$KEYS_FILE" ]]; then
-  # shellcheck disable=SC1090
-  . "$KEYS_FILE" 2>/dev/null || true
-fi
+
+# keys_file_value <VAR>: the value of one variable from KEYS_FILE, or empty.
+keys_file_value() {
+  local want="$1" line name value
+  [[ -n "$want" && -r "$KEYS_FILE" ]] || return 0
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line%$'\r'}"
+    case "$line" in
+      ''|\#*) continue ;;
+    esac
+    line="${line#"${line%%[![:space:]]*}"}"
+    case "$line" in
+      export[[:space:]]*)
+        line="${line#export}"
+        line="${line#"${line%%[![:space:]]*}"}" ;;
+    esac
+    name="${line%%=*}"
+    [[ "$name" != "$line" ]] || continue
+    name="${name%"${name##*[![:space:]]}"}"
+    [[ "$name" == "$want" ]] || continue
+    value="${line#*=}"
+    value="${value#"${value%%[![:space:]]*}"}"
+    value="${value%"${value##*[![:space:]]}"}"
+    case "$value" in
+      \"*) value="${value#\"}"; value="${value%%\"*}" ;;
+      \'*) value="${value#\'}"; value="${value%%\'*}" ;;
+      *)   value="${value%%[[:space:]]*}" ;;
+    esac
+    printf '%s' "$value"
+    return 0
+  done <"$KEYS_FILE"
+  return 0
+}
 
 # A key named explicitly always wins; otherwise the chosen provider's own
 # variable is picked up. Selection needs the provider, so the key is resolved
@@ -756,15 +1072,51 @@ prepare_provider() {
   key_from_env=0
   [[ -n "$API_KEY" ]] && key_from_env=1
 
+  # Per-provider bookkeeping. Numes keeps the legacy unsuffixed paths so an
+  # existing install's pick and settings survive the upgrade; every other
+  # provider gets its own files so nothing crosses between providers.
+  if [[ "$PROVIDER" == "numes" ]]; then
+    LAST_MODEL_FILE="$STATE_DIR/last-model"
+    SETTINGS_FILE="$STATE_DIR/claude-settings.json"
+    FREE_ONLY_FILE="$STATE_DIR/free-only"
+  else
+    LAST_MODEL_FILE="$STATE_DIR/${PROVIDER}-last-model"
+    SETTINGS_FILE="$STATE_DIR/${PROVIDER}-claude-settings.json"
+    FREE_ONLY_FILE="$STATE_DIR/${PROVIDER}-free-only"
+  fi
+
+  # Free-only: the environment (if explicitly set) wins; otherwise this
+  # provider's remembered file; otherwise ON. The file stores "0" to matter, so
+  # a saved "off" survives.
+  if (( ! _FREE_ONLY_FROM_ENV )); then
+    local _stored_fo=""
+    if [[ -r "$FREE_ONLY_FILE" ]]; then
+      _stored_fo="$(tr -d ' \t\r\n' <"$FREE_ONLY_FILE" 2>/dev/null || true)"
+    fi
+    case "$_stored_fo" in
+      0) export ZYNU_CLAUDE_FREE_ONLY=0 ;;
+      *) export ZYNU_CLAUDE_FREE_ONLY=1 ;;
+    esac
+  fi
+
   # The provider's conventional variable, unless a key was named explicitly.
+  # The keys file is consulted last, for this provider's variable only, and
+  # only when nothing else supplied a key: one provider's session never reads
+  # another provider's credential out of it.
   if [[ -z "$API_KEY" ]]; then
     _key_var="$(provider_key_var "$PROVIDER")"
     API_KEY="$(sanitize "${!_key_var:-}")"
+    if [[ -z "$API_KEY" ]]; then
+      API_KEY="$(sanitize "$(keys_file_value "$_key_var")")"
+    fi
     [[ -n "$API_KEY" ]] && key_from_env=1
   fi
 
   BASE_URL="${BASE_URL_EXPLICIT:-$(provider_base_url "$PROVIDER")}"
   BASE_URL="${BASE_URL%/}"
+  if [[ -n "$BASE_URL_EXPLICIT" ]]; then
+    validate_base_url "$BASE_URL_EXPLICIT"
+  fi
   KEY_FILE="$(provider_key_file "$PROVIDER")"
   DEFAULT_MODEL="$(provider_default_model "$PROVIDER")"
 
@@ -802,6 +1154,7 @@ prepare_provider() {
   PROVIDER_DEFAULT_MODEL="$(provider_default_model "$PROVIDER")"
   KEYS_URL="$(provider_keys_url)"
   CURRENCY="USD"
+  [[ "$PROVIDER" == "deepai" ]] && CURRENCY="Theos"
   attempt=0
   ALL_MODELS=""
 }
@@ -845,21 +1198,97 @@ import json, os, sys
 
 try:
     payload = json.load(sys.stdin)
-    data = payload.get("data") if isinstance(payload, dict) else payload
 except Exception:
     sys.exit(0)
+if isinstance(payload, dict):
+    data = payload.get("data")
+    # BeatAPI wraps its list twice: {"data":{"object":"list","data":[...]}}.
+    if isinstance(data, dict):
+        inner = data.get("data")
+        if isinstance(inner, list):
+            data = inner
+    if not isinstance(data, list):
+        data = payload.get("models")
+else:
+    data = payload
 if not isinstance(data, list):
     sys.exit(0)
 
+
+def pick_price(table, keys):
+    for key in keys:
+        if key in table and table[key] is not None:
+            return table[key]
+    return None
+
+
+def non_chat_id(model):
+    """True for ids whose surface is embedding, image, audio or a special API.
+
+    Several gateways tag these `openai` in supported_endpoint_types, so the
+    endpoint type alone cannot keep them out of a Claude Code picker.
+    """
+    lowered = model.lower()
+    if lowered == "aqa":
+        return True
+    markers = ("embed", "bge-", "jina-", "voyage-", "modernbert", "-e5-",
+               "gpt-image", "nano-banana", "seedream", "flux-", "aura-",
+               "whisper", "-tts", "tts-", "transcribe", "lyria", "rerank",
+               "moderation", "robotics", "computer-use", "antigravity",
+               "deep-research", "genie-", "-live", "native-audio",
+               "-image", "decision")
+    return any(marker in lowered for marker in markers)
+
+
+def context_value(value):
+    """A token window as an int; APInex writes strings such as "1M"/"131K"."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value > 0 else None
+    if isinstance(value, float):
+        return int(value) if value > 0 else None
+    if isinstance(value, str):
+        text = value.strip().lower().replace(",", "")
+        mult = 1
+        if text.endswith("k"):
+            mult = 1000
+            text = text[:-1]
+        elif text.endswith("m"):
+            mult = 1000000
+            text = text[:-1]
+        try:
+            number = float(text)
+        except Exception:
+            return None
+        if number <= 0:
+            return None
+        return int(number * mult)
+    return None
+
+
 free_only = os.environ.get("ZYNU_CLAUDE_FREE_ONLY") == "1"
 provider = os.environ.get("ZYNU_CLAUDE_PROVIDER_ACTIVE", "numes")
+NEW_PROVIDERS = ("deepai", "tokenrouter", "literouter", "beatapi",
+                 "aihubmix", "apinex", "sandbase")
 rows = []
 for entry in data:
     if not isinstance(entry, dict):
         continue
-    model = str(entry.get("id") or "").strip()
+    if provider == "aihubmix":
+        model = str(entry.get("model_id") or entry.get("id") or "").strip()
+    elif provider == "sandbase":
+        model = str(entry.get("name") or entry.get("model_slug")
+                    or entry.get("id") or "").strip()
+    else:
+        model = str(entry.get("id") or "").strip()
     if not model:
         continue
+    if provider == "gemini":
+        if model.startswith("models/"):
+            model = model[len("models/"):]
+        if not model or non_chat_id(model):
+            continue
     # Logfare lists its whole surface, not just the chat models. Decision-only
     # entries (8ball) answer 404 on /v1/messages, chat-only ones answer 403 with
     # code chat_only_model, tool-less ones cannot drive Claude Code, and a model
@@ -901,29 +1330,122 @@ for entry in data:
         cw = entry.get("context_length") or entry.get("context_window")
         if isinstance(cw, int) and 0 < cw < 8000:
             continue
+    # CanTrust lists its whole surface under {"models":[...]}; `listed: false`
+    # marks superseded ids, and the image endpoints do not answer chat.
+    if provider == "cantrust":
+        if entry.get("listed") is False:
+            continue
+        kind = str(entry.get("kind") or "").lower()
+        if kind and kind != "text":
+            continue
+    # UnoRouter tags non-chat surfaces as openai too (embeddings, image, audio);
+    # keep only chat-capable endpoint types and ids that name a real chat model.
+    if provider in ("unorouter", "tokenreply"):
+        endpoints = entry.get("supported_endpoint_types")
+        if isinstance(endpoints, list):
+            chat_types = ({"openai", "anthropic", "gemini", "openai-response"}
+                          if provider == "unorouter"
+                          else {"openai", "anthropic", "gemini"})
+            if not (chat_types & set(endpoints)):
+                continue
+        if non_chat_id(model):
+            continue
+    if provider == "inferway" and entry.get("supports_chat_completions") is False:
+        continue
+    # DeepAI catalogue is small and marks audio/image rows on `input`; its
+    # chat lane only takes text input, and a window under 8k is not a chat
+    # model. Theos pricing is a per-request string in theosPerRequest.
+    if provider == "deepai":
+        ins = entry.get("input")
+        if isinstance(ins, list) and "text" not in [str(x).lower() for x in ins]:
+            continue
+        cw = entry.get("contextWindow")
+        if isinstance(cw, int) and 0 < cw < 8000:
+            continue
+    # AIHubMix catalogue includes decision rows and placeholder free entries
+    # with empty endpoints and zero context/output; only usable llm rows belong
+    # in a Claude Code picker.
+    if provider == "aihubmix":
+        if str(entry.get("types") or "").lower() != "llm":
+            continue
+        eps = entry.get("endpoints")
+        eps_l = eps.lower() if isinstance(eps, str) else ""
+        if not any(tok in eps_l for tok in
+                   ("chat_completions", "claude_api", "responses")):
+            continue
+        cw_raw = entry.get("context_length")
+        mo_raw = entry.get("max_output")
+        cw_ok = isinstance(cw_raw, (int, float)) and cw_raw > 0
+        mo_ok = isinstance(mo_raw, (int, float)) and mo_raw > 0
+        if "max_output" in entry and not mo_ok:
+            continue
+        if not cw_ok and not mo_ok:
+            continue
+    # APInex lists non-tool rows and `free/` aliases the free lane refuses
+    # (allowFree=false); neither can drive Claude Code.
+    if provider == "apinex":
+        if entry.get("supportsTools") is False:
+            continue
+        if model.startswith("free/") and entry.get("allowFree") is False:
+            continue
+    # Sandbase catalogue is mostly non-LLM/disabled rows; the wire model id
+    # is `name` (a UUID `id` is not a model).
+    if provider == "sandbase":
+        if str(entry.get("type") or "").lower() != "llm":
+            continue
+        if entry.get("enabled") is False:
+            continue
+        tags = entry.get("capability_tags")
+        if isinstance(tags, list) and tags and "chat" not in [
+                str(x).lower() for x in tags]:
+            continue
+    # BeatAPI nests its catalogue, tags rows with an endpoints list and family,
+    # and publishes free ids as family=free with null prices.
+    if provider == "beatapi":
+        endpoints = entry.get("endpoints")
+        if isinstance(endpoints, list) and endpoints:
+            chat_eps = {"openai", "anthropic", "gemini", "openai-response"}
+            if not (chat_eps & {str(x).lower() for x in endpoints}):
+                continue
+        mods = entry.get("modalities")
+        if isinstance(mods, dict):
+            outs = mods.get("output")
+            ins = mods.get("input")
+            if isinstance(outs, list) and "text" not in [str(x).lower() for x in outs]:
+                continue
+            if isinstance(ins, list) and "text" not in [str(x).lower() for x in ins]:
+                continue
+    if provider in NEW_PROVIDERS and non_chat_id(model):
+        continue
     name = (entry.get("label") or entry.get("display_name") or entry.get("name")
-            or model)
+            or entry.get("model_name") or model)
     name = str(name).replace("\t", " ").replace("\n", " ")
     ctx = ""
-    for key in ("context_length", "max_input_tokens", "context_window"):
-        v = entry.get(key)
-        if isinstance(v, int) and v > 0:
-            ctx = str(v)
+    for key in ("context_length", "contextLength", "contextWindow",
+                "max_input_tokens", "context_window"):
+        value = context_value(entry.get(key))
+        if value:
+            ctx = str(value)
             break
     # The per-request output ceiling. It is not cosmetic: Claude Code asks for
     # far more than some models allow (4-8k on the smaller Groq ids), and the
     # provider rejects the whole turn with a 400 rather than clamping.
     max_out = ""
-    for key in ("max_output_length", "max_completion_tokens", "max_tokens"):
+    for key in ("max_output_length", "maximum_output_length", "max_output_tokens",
+                "maximum_output_tokens", "max_completion_tokens",
+                "maxCompletionTokens", "maxTokens", "max_tokens",
+                "max_output", "maxOutput"):
         v = entry.get(key)
-        if isinstance(v, int) and v > 0:
-            max_out = str(v)
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0:
+            max_out = str(int(v))
             break
     prompt = completion = ""
     pricing = entry.get("pricing")
     if isinstance(pricing, dict):
-        p = pricing.get("prompt", pricing.get("input_usd_per_1m"))
-        c = pricing.get("completion", pricing.get("output_usd_per_1m"))
+        p = pick_price(pricing, ("prompt", "input_usd_per_1m", "input",
+                                 "inputPerMToken"))
+        c = pick_price(pricing, ("completion", "output_usd_per_1m", "output",
+                                 "outputPerMToken"))
         prompt = str(p) if p is not None else ""
         completion = str(c) if c is not None else ""
 
@@ -936,10 +1458,71 @@ for entry in data:
     #   openrouter   no prices at all, free ids carry :free
     # Doing this here, once, keeps the picker formatting and the free-only
     # filter reading a single consistent unit.
-    if provider == "tokenharbor":
+    if provider == "deepai":
+        theos = entry.get("theosPerRequest")
+        if theos is not None:
+            try:
+                value = float(theos)
+                prompt = completion = "0" if value == 0 else repr(value / 1e6)
+            except Exception:
+                prompt = completion = ""
+    elif provider in ("tokenrouter", "literouter"):
+        # Catalogue pricing, when present, is per token. Free ids carry the
+        # marker but not always a pricing object; record those as $0 so the
+        # free-only filter and toggle see them as free.
+        if ":free" in model or model.endswith("-free"):
+            prompt = completion = "0"
+    elif provider == "beatapi":
+        family = str(entry.get("family") or "").lower()
+        p = entry.get("input_usd_per_million")
+        c = entry.get("output_usd_per_million")
+        if family == "free" or model.endswith("-free") or ":free" in model:
+            prompt = completion = "0"
+        else:
+            try:
+                prompt = repr(float(p) / 1e6) if p not in (None, "") else ""
+                completion = repr(float(c) / 1e6) if c not in (None, "") else ""
+            except Exception:
+                prompt = completion = ""
+    elif provider == "aihubmix":
+        if model.endswith("-free"):
+            prompt = completion = "0"
+        else:
+            try:
+                prompt = repr(float(prompt) / 1e6) if prompt != "" else ""
+                completion = repr(float(completion) / 1e6) if completion != "" else ""
+            except Exception:
+                prompt = completion = ""
+    elif provider == "apinex":
+        if model.startswith("free/") and entry.get("allowFree") is not False:
+            prompt = completion = "0"
+        else:
+            p = entry.get("dollarsPer1M")
+            c = entry.get("outputDollarsPer1M")
+            try:
+                prompt = repr(float(p) / 1e6) if p not in (None, "") else ""
+                completion = repr(float(c) / 1e6) if c not in (None, "") else ""
+            except Exception:
+                prompt = completion = ""
+    elif provider == "sandbase":
+        card = entry.get("model_card")
+        card = card if isinstance(card, dict) else {}
+        if ":free" in model:
+            prompt = completion = "0"
+        else:
+            p = card.get("prompt_token_price")
+            c = card.get("completion_token_price")
+            try:
+                prompt = repr(float(p) / 1e6) if p not in (None, "") else ""
+                completion = repr(float(c) / 1e6) if c not in (None, "") else ""
+            except Exception:
+                prompt = completion = ""
+    elif provider == "tokenharbor":
         try:
-            prompt = repr(float(prompt) / 1e6) if prompt != "" else ""
-            completion = repr(float(completion) / 1e6) if completion != "" else ""
+            pv = float(prompt) / 1e6 if prompt != "" else None
+            cv = float(completion) / 1e6 if completion != "" else None
+            prompt = "" if pv is None else ("0" if pv == 0 else repr(pv))
+            completion = "" if cv is None else ("0" if cv == 0 else repr(cv))
         except Exception:
             prompt = completion = ""
     elif provider == "kenari":
@@ -963,15 +1546,68 @@ for entry in data:
     # everything else stays unpriced (shown n/a, never claimed free).
     elif provider == "openrouter" and not isinstance(pricing, dict) and ":free" in model:
         prompt = completion = "0"
+    elif provider == "unorouter" and ":free" in model:
+        # The catalog carries no prices at all; `:free` is the whole signal,
+        # and leaving it unpriced would hide it from the free-only filter.
+        prompt = completion = "0"
+    elif provider == "tokenreply" and (model.endswith("-free") or ":free" in model):
+        prompt = completion = "0"
+    elif provider == "cantrust":
+        tier = str(entry.get("tier") or "").lower()
+        if tier == "free":
+            # The tier is authoritative: free rows list a reference rate under
+            # pricing, but the account is not billed for them.
+            prompt = completion = "0"
+        else:
+            try:
+                p = float(prompt) / 1e6 if prompt != "" else None
+                c = float(completion) / 1e6 if completion != "" else None
+                if (p is None or p == 0) and (c is None or c == 0):
+                    # tier=paid without a usable rate: show n/a, never free.
+                    prompt = completion = ""
+                else:
+                    prompt = repr(p) if p is not None else ""
+                    completion = repr(c) if c is not None else ""
+            except Exception:
+                prompt = completion = ""
+    elif provider == "inferway":
+        # Inferway quotes USD per 1M tokens. Its free-daily-allowance model is
+        # marked free explicitly: the rows list a paid rate, but the account
+        # is not charged for that model.
+        if model == "qwen/qwen4-35b-a3b-uncensored":
+            prompt = completion = "0"
+        else:
+            eff = entry.get("effective_pricing")
+            eff = eff if isinstance(eff, dict) else {}
+            p = prompt if prompt != "" else eff.get("input")
+            c = completion if completion != "" else eff.get("output")
+            try:
+                prompt = repr(float(p) / 1e6) if p not in (None, "") else ""
+                completion = repr(float(c) / 1e6) if c not in (None, "") else ""
+            except Exception:
+                prompt = completion = ""
     # A catalog with no pricing at all: leave both empty so the picker shows n/a
     # rather than claiming the model is free.
     try:
         total = float(prompt) + float(completion)
     except Exception:
         total = float("inf")
-    # `:free` may carry a trailing annotation (`:free[1m]` on OpenRouter), so
-    # test for the marker rather than the exact suffix.
-    is_free = ":free" in model or total == 0
+    # `:free` may carry a trailing annotation (`:free[1m]` on OpenRouter);
+    # TokenReply/AIHubMix/TokenRouter mark free ids with a `-free` suffix;
+    # CanTrust carries a tier; BeatAPI/APInex/Sandbase have their own markers.
+    tier_free = (provider == "cantrust"
+                 and str(entry.get("tier") or "").lower() == "free")
+    suffix_free = model.endswith("-free")
+    provider_free = (
+        (provider == "beatapi"
+         and str(entry.get("family") or "").lower() == "free")
+        or (provider == "apinex" and model.startswith("free/")
+            and entry.get("allowFree") is not False)
+        or (provider == "aihubmix" and model.endswith("-free"))
+        or (provider == "deepai" and total == 0)
+    )
+    is_free = (":free" in model or suffix_free or tier_free
+               or provider_free or total == 0)
     if free_only and not is_free:
         continue
     # Free models first, then by id — a stable, honest order.
@@ -1008,15 +1644,30 @@ api_get() {
   # (`upstage/solar-mini-4-5`); with it the list is the 20 `anthropic/`-prefixed
   # ids that its Anthropic surface actually accepts. Coarena, TokenHarbor and
   # Logfare return the same list either way, so sending it costs them nothing.
+  local _url="$BASE_URL$1"
+  case "$1" in
+    http://*|https://*) _url="$1" ;;
+  esac
+  # DeepAI's code lane is the one provider whose credential header is api-key,
+  # not Authorization, and it requires the Theos lane headers on both the
+  # catalogue and chat. Sending a bearer token there is a 401, and omitting the
+  # lane header is a 426, so build its headers separately.
   local -a _hdr=()
-  [[ "${PROVIDER_KIND:-}" == "anthropic" ]] && _hdr=(-H 'anthropic-version: 2023-06-01')
+  if [[ "${PROVIDER:-}" == "deepai" ]]; then
+    _hdr=(-H "api-key: $API_KEY" \
+          -H "X-DeepAI-Code-Theos: 7" \
+          -H "X-DeepAI-Code-Instance: $DEEPAI_INSTANCE_ID")
+    [[ -n "${MACHINE_ID:-}" ]] && _hdr+=(-H "X-DeepAI-Code-Machine: $MACHINE_ID")
+  else
+    [[ "${PROVIDER_KIND:-}" == "anthropic" ]] && _hdr=(-H 'anthropic-version: 2023-06-01')
+    _hdr+=(-H "Authorization: Bearer $API_KEY")
+  fi
   for try in 1 2 3; do
     out="$(curl -sS --max-time $((20 + try * 10)) \
-             -H "Authorization: Bearer $API_KEY" \
-             -H 'Accept: application/json' \
              "${_hdr[@]}" \
+             -H 'Accept: application/json' \
              -w $'\n%{http_code}' \
-             "$BASE_URL$1" 2>/dev/null)" || out=$'\n000'
+             "$_url" 2>/dev/null)" || out=$'\n000'
     HTTP_CODE="${out##*$'\n'}"
     HTTP_BODY="${out%$'\n'*}"
     [[ "$HTTP_CODE" =~ ^[0-9]{3}$ ]] || HTTP_CODE=000
@@ -1083,12 +1734,19 @@ for entry in data:
     if not model:
         continue
     name = str(entry.get("name") or model).replace("\t", " ").replace("\n", " ")
-    ctx = entry.get("context_length")
-    ctx = str(ctx) if isinstance(ctx, int) and ctx > 0 else ""
-    max_out = entry.get("maximum_output_length")
-    if not isinstance(max_out, int) or max_out <= 0:
-        max_out = entry.get("maximum_output_tokens")
-    max_out = str(max_out) if isinstance(max_out, int) and max_out > 0 else ""
+    ctx = ""
+    for key in ("context_length", "contextLength", "contextWindow"):
+        v = entry.get(key)
+        if isinstance(v, int) and v > 0:
+            ctx = str(v)
+            break
+    max_out = ""
+    for key in ("maximum_output_length", "max_output_length",
+                "maximum_output_tokens", "max_output_tokens", "maxTokens"):
+        v = entry.get(key)
+        if isinstance(v, int) and v > 0:
+            max_out = str(v)
+            break
     pricing = entry.get("pricing") if isinstance(entry.get("pricing"), dict) else {}
     prompt = pricing.get("prompt")
     completion = pricing.get("completion")
@@ -1199,9 +1857,10 @@ ALL_MODELS=""
 
 price_label() {
   local prompt="$1" completion="$2" pin pout
-  # NVIDIA publishes no prices: empty price fields mean "not published", which
-  # is different from "free". Saying "free" there would be a lie about cost.
-  if [[ "$PROVIDER" == "nvidia" ]]; then printf 'n/a'; return; fi
+  # Some providers publish no prices: empty price fields mean "not published",
+  # which is different from "free". Saying "free" there would be a lie about
+  # cost, and saying "?" suggests the catalog failed to parse.
+  if provider_omits_prices "$PROVIDER"; then printf 'n/a'; return; fi
   [[ -n "$prompt" && -n "$completion" ]] || { printf '?'; return; }
   if awk -v p="$prompt" -v c="$completion" 'BEGIN { exit !(p == 0 && c == 0) }'; then
     printf 'free'
@@ -1215,6 +1874,13 @@ price_label() {
     pin="$(awk -v x="$prompt" 'BEGIN { printf "%.0f", x * 1000000 }')"
     pout="$(awk -v x="$completion" 'BEGIN { printf "%.0f", x * 1000000 }')"
     printf 'Rp%s/Rp%s per M' "$pin" "$pout"
+    return
+  fi
+  if [[ "$PROVIDER" == "deepai" ]]; then
+    # DeepAI quotes Theos per request, not per token; parse_catalog stores it
+    # scaled by 1e-6, so multiplying by a million restores the request price.
+    pin="$(awk -v x="$prompt" 'BEGIN { printf "%.4g", x * 1000000 }')"
+    printf '%s Theos per request' "$pin"
     return
   fi
   pin="$(awk -v x="$prompt" 'BEGIN { printf "%.4g", x * 1000000 }')"
@@ -1446,7 +2112,7 @@ choose_model() {
 # has no such state, and saying "on"/"off" there would describe a filter that
 # never ran.
 free_only_state() {
-  if [[ "$PROVIDER" == "nvidia" ]]; then
+  if provider_omits_prices "$PROVIDER"; then
     printf 'n/a'
     return
   fi
@@ -1457,10 +2123,11 @@ free_only_state() {
 # cannot drift apart. A provider with no prices explains and changes nothing; a
 # catalog with no $0 row refuses to switch ON rather than emptying the list.
 toggle_free_only() {
-  if [[ "$PROVIDER" == "nvidia" ]]; then
+  if provider_omits_prices "$PROVIDER"; then
     warn "$PROVIDER_TITLE publishes no per-token prices, so there is no
        free/paid split to filter on. Use f on a provider that lists prices.
-       (Everything NVIDIA serves here is listed; cost is on your NVIDIA account.)"
+       (Everything $PROVIDER_TITLE serves here is listed; cost is on your
+       $PROVIDER_TITLE account.)"
     return 0
   fi
   if [[ "${ZYNU_CLAUDE_FREE_ONLY:-0}" == "1" ]]; then
@@ -1468,7 +2135,7 @@ toggle_free_only() {
     info "free-only off: showing every model."
   else
     local _fo_free
-    _fo_free="$(printf '%s\n' "$ALL_MODELS" | awk -F'\x1f' '$4=="0" && $5=="0"' | head -n 1)"
+    _fo_free="$(printf '%s\n' "$ALL_MODELS" | awk -F'\x1f' '$4 != "" && $5 != "" && ($4 + 0) == 0 && ($5 + 0) == 0' | head -n 1)"
     if [[ -z "$_fo_free" ]]; then
       warn "$PROVIDER_TITLE lists no models priced free, so free-only would
        empty the list. Staying on the paid catalogue."
@@ -1490,6 +2157,8 @@ draw_model_menu() {
   summary="${#ids[@]} tool-capable"
   if [[ "$PROVIDER" == "nvidia" ]]; then
     summary+=", prices not published (cost is billed to your NVIDIA account)"
+  elif provider_omits_prices "$PROVIDER"; then
+    summary+=", prices not published (cost is billed to your $PROVIDER_TITLE account)"
   elif (( free_count > 0 )); then
     summary+=", $free_count free"
   fi
@@ -1576,6 +2245,23 @@ refresh_models() {
   local before="$ALL_MODELS"
   info "updating models from ${BASE_URL#https://}..."
   rm -f -- "$(reachable_file)" 2>/dev/null || true
+  # Native providers were validated against their catalogue, so fetch_catalog
+  # ordinarily reuses HTTP_BODY. A refresh must ask the provider again or it
+  # only re-parses the old answer.
+  if [[ "$PROVIDER_KIND" == "anthropic" ]]; then
+    local _refresh_path _refresh_url
+    _refresh_path="$(provider_models_path "$PROVIDER")"
+    _refresh_url="$(provider_catalog_url "$PROVIDER" 2>/dev/null || true)"
+    if [[ -n "$_refresh_url" ]]; then
+      api_get "$_refresh_url"
+    else
+      api_get "$_refresh_path"
+    fi
+    if [[ "$HTTP_CODE" != "200" ]]; then
+      warn "$PROVIDER_TITLE answered HTTP $HTTP_CODE while refreshing the catalog; keeping the current list."
+      return 0
+    fi
+  fi
   fetch_catalog
   filter_reachable
 
@@ -1867,6 +2553,33 @@ nvidia_probe() {
   [[ "$HTTP_CODE" =~ ^[0-9]{3}$ ]] || HTTP_CODE=000
 }
 
+# DeepAI has no per-key budget endpoint and its catalog at /deepai_code/models
+# answers 426 without the lane header. The credential is validated with a real
+# inference call on the selected (free) model; the catalog is then fetched from
+# /deepai_code/models with the same lane headers (api_get handles them).
+deepai_probe() {
+  local out model upstream
+  local -a hdrs=()
+  model="${ZYNU_CLAUDE_MODEL:-$PROVIDER_DEFAULT_MODEL}"
+  upstream="${model#deepai/}"
+  hdrs=(-H "api-key: $API_KEY" \
+        -H "X-DeepAI-Code-Theos: 7" \
+        -H "X-DeepAI-Code-Instance: $DEEPAI_INSTANCE_ID" \
+        -H 'Content-Type: application/json' \
+        -H 'Accept: application/json')
+  [[ -n "${MACHINE_ID:-}" ]] && hdrs+=(-H "X-DeepAI-Code-Machine: $MACHINE_ID")
+  out="$(curl -sS --max-time 60 \
+           "${hdrs[@]}" \
+           -w $'\n%{http_code}' \
+           -X POST \
+           -d "{\"model\":\"$upstream\",\"stream\":false,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":1}" \
+           "$DEEPAI_BASE_URL/deepai_code/chat/completions" \
+           2>/dev/null)" || out=$'\n000'
+  HTTP_CODE="${out##*$'\n'}"
+  HTTP_BODY="${out%$'\n'*}"
+  [[ "$HTTP_CODE" =~ ^[0-9]{3}$ ]] || HTTP_CODE=000
+}
+
 validate_provider() {
 while :; do
   if [[ -z "$API_KEY" ]]; then
@@ -1876,17 +2589,32 @@ while :; do
        $PROVIDER_KEY_VAR and re-run."
     fi
   fi
+  # Wrong-provider keys are refused before a request is sent. In the provider
+  # menu this runs in the attempt subshell, so the user returns to the menu
+  # rather than losing the session to a stale cached key.
+  check_key_shape
 
-  # Native providers are validated by their own catalog: /v1/models with the key
-  # answers 200 when the key is good and 401/403 when it is not. No extra probe
-  # endpoint is involved, which matters because only Numes has a /key route.
+  # Native providers are validated by their own catalog: the provider's
+  # models path with the key answers 200 when the key is good and 401/403 when
+  # it is not. No extra probe endpoint is involved, which matters because only
+  # Numes has a /key route.
   if [[ "$PROVIDER_KIND" == "anthropic" ]]; then
-    api_get "/v1/models"
+    local _models_path _catalog_url
+    _models_path="$(provider_models_path "$PROVIDER")"
+    _catalog_url="$(provider_catalog_url "$PROVIDER" 2>/dev/null || true)"
+    if [[ -n "$_catalog_url" ]]; then
+      api_get "$_catalog_url"
+    else
+      api_get "$_models_path"
+    fi
+    local _catalog_label="${_catalog_url:-$BASE_URL$_models_path}"
     case "$HTTP_CODE" in
       200)
         # A one-token /v1/messages request distinguishes a valid key from a
         # secretly inert one: some providers publish /v1/models without auth,
         # so a 200 there proves nothing. A 401 here is the honest answer.
+        # Any transport failure or 5xx from the probe fails closed too: an
+        # unreachable or broken endpoint must not be mistaken for a good key.
         native_probe
         case "$NATIVE_CODE" in
           401|403)
@@ -1903,6 +2631,12 @@ while :; do
             API_KEY=""
             continue
             ;;
+          000)
+            die "could not reach $BASE_URL/v1/messages.
+       Check your connection." ;;
+          5??)
+            die "$PROVIDER_TITLE failed its credential probe (HTTP $NATIVE_CODE).
+       ${NATIVE_BODY:0:200}" ;;
         esac
         # Anything else — 200, or a model/credit complaint — proves the key got
         # through. Leave the loop here: the /key probe below is Numes-only, and
@@ -1927,7 +2661,7 @@ while :; do
         die "could not reach $BASE_URL.
        Check your connection." ;;
       *)
-        die "$BASE_URL/v1/models answered HTTP $HTTP_CODE.
+        die "$_catalog_label answered HTTP $HTTP_CODE.
        ${HTTP_BODY:0:300}" ;;
     esac
   fi
@@ -1962,11 +2696,51 @@ while :; do
     esac
   fi
 
+  if [[ "$PROVIDER" == "deepai" ]]; then
+    deepai_probe
+    case "$HTTP_CODE" in
+      200) break ;;
+      401|403)
+        if [[ "$HTTP_CODE" == "403" && ( "$HTTP_BODY" == *"free daily theos"* || "$HTTP_BODY" == *"daily theos"* ) ]]; then
+          die "DeepAI free daily quota exhausted. The free tier has a daily Theos limit.
+       Wait for the quota to reset (usually midnight UTC), or top up Theos at
+       $KEYS_URL to use paid models." 
+        fi
+        if (( key_from_env )); then
+          die "$PROVIDER_TITLE rejected $PROVIDER_KEY_VAR (HTTP $HTTP_CODE).
+       ${HTTP_BODY:0:200}
+       Rotate it at $KEYS_URL."
+        fi
+        attempt=$((attempt + 1))
+        warn "$PROVIDER_TITLE rejected that key (HTTP $HTTP_CODE)."
+        (( attempt >= 3 )) && die "giving up after 3 rejected keys.
+       Create or rotate one at $KEYS_URL."
+        rm -f -- "$KEY_FILE" 2>/dev/null || true
+        API_KEY=""
+        continue
+        ;;
+      402)
+        die "DeepAI has no Theos left for this key (HTTP 402). ${HTTP_BODY:0:200}
+       Top up Theos in the DeepAI Code app or create another key at $KEYS_URL." ;;
+      426)
+        die "DeepAI refused the client headers (HTTP 426). ${HTTP_BODY:0:200}" ;;
+      429)
+        die "DeepAI is rate-limiting this key (HTTP 429).
+       Wait a moment and retry, or try another provider." ;;
+      000)
+        die "could not reach $DEEPAI_BASE_URL.
+       Check your connection." ;;
+      *)
+        die "$DEEPAI_BASE_URL/deepai_code/chat/completions answered HTTP $HTTP_CODE.
+       ${HTTP_BODY:0:300}" ;;
+    esac
+  fi
+
   # Every other OpenAI-compatible provider (wandb, groq) validates against its
   # own catalog. Falling through to the /key probe below would be wrong twice
   # over: only Numes serves /key, and the error would name Numes for a key that
   # belongs to someone else.
-  if [[ "$PROVIDER_KIND" == "openai" && "$PROVIDER" != "numes" && "$PROVIDER" != "nvidia" ]]; then
+  if [[ "$PROVIDER_KIND" == "openai" && "$PROVIDER" != "numes" && "$PROVIDER" != "nvidia" && "$PROVIDER" != "deepai" ]]; then
     api_get "$(provider_models_path "$PROVIDER")"
     case "$HTTP_CODE" in
       200) CURRENCY="USD"; break ;;
@@ -2099,24 +2873,60 @@ cheapest_row() {
 # Fill ALL_MODELS for the selected provider. A function rather than inline so
 # the picker's "update models" action can re-run exactly this and nothing else.
 fetch_catalog() {
+# A catalog that publishes no per-token prices cannot be split into free and
+# paid. Refusing to start was wrong: the free-only preference is remembered
+# across launches, so picking such a provider once with it on made it
+# unreachable until the user found and unset a file they never knew about.
+# Drop the filter for this run, say so, and show the full catalog.
+if provider_omits_prices "$PROVIDER" && [[ "${ZYNU_CLAUDE_FREE_ONLY:-0}" == "1" ]]; then
+  export ZYNU_CLAUDE_FREE_ONLY=0
+  warn "$PROVIDER_TITLE publishes no per-token prices, so the free-only filter
+     does not apply here. Showing every model; your saved setting is unchanged."
+fi
 if [[ "$PROVIDER" == "nvidia" ]]; then
-  if [[ "${ZYNU_CLAUDE_FREE_ONLY:-0}" == "1" ]]; then
-    # Refusing to start was wrong: the free-only preference is remembered across
-    # launches, so picking NVIDIA once with it on made NVIDIA unreachable until
-    # the user found and unset a file they never knew about. NVIDIA publishes no
-    # per-token prices, so "free" is undecidable there — not "nothing is free".
-    # Drop the filter for this run, say so, and show the full catalog.
-    export ZYNU_CLAUDE_FREE_ONLY=0
-    warn "$PROVIDER_TITLE publishes no per-token prices, so the free-only filter
-       does not apply here. Showing every model; your saved setting is unchanged."
-  fi
   ALL_MODELS="$(ZYNU_CLAUDE_PROVIDER_ACTIVE=nvidia \
                 ZYNU_CLAUDE_NVIDIA_MODELS="$NVIDIA_MODELS" parse_models || true)"
   if [[ -z "$ALL_MODELS" ]]; then
     die "the NVIDIA model list is empty; this is a bug in the wrapper."
   fi
+elif [[ "$PROVIDER" == "deepai" ]]; then
+  # DeepAI catalog is at /deepai_code/models and needs api-key plus the lane
+  # headers, which api_get adds for this provider.
+  api_get "$(provider_models_path "$PROVIDER")"
+  if [[ "$HTTP_CODE" != "200" ]]; then
+    if [[ "$HTTP_CODE" == "403" && ( "$HTTP_BODY" == *"free daily theos"* || "$HTTP_BODY" == *"daily theos"* ) ]]; then
+      die "DeepAI free daily quota exhausted. The free tier has a daily Theos limit.
+       Wait for the quota to reset (usually midnight UTC), or top up Theos in
+       the DeepAI Code app to use paid models."
+    fi
+    die "$DEEPAI_CATALOG_URL answered HTTP $HTTP_CODE.
+       ${HTTP_BODY:0:300}"
+  fi
+  ALL_MODELS="$(ZYNU_CLAUDE_PROVIDER_ACTIVE=deepai parse_catalog || true)"
+  if [[ -z "$ALL_MODELS" && "${ZYNU_CLAUDE_FREE_ONLY:-0}" == "1" ]]; then
+    local paid cheapest c_id c_price c_ctx
+    paid="$(parse_catalog_unfiltered || true)"
+    if [[ -n "$paid" ]]; then
+      cheapest="$(cheapest_row "$paid")"
+      IFS=$'\t' read -r c_id c_price c_ctx <<<"$cheapest"
+      if confirm_paid_catalog "$c_id" "$c_price" "$c_ctx"; then
+        export ZYNU_CLAUDE_FREE_ONLY=0
+        warn "$PROVIDER_TITLE: free-only is on, but nothing there is priced free.
+       Continuing on the paid catalogue for this run only."
+        ALL_MODELS="$paid"
+      fi
+    fi
+  fi
+  if [[ -z "$ALL_MODELS" ]]; then
+    if [[ "${ZYNU_CLAUDE_FREE_ONLY:-0}" == "1" ]]; then
+      die "no free DeepAI models are listed for this key.
+       Unset ZYNU_CLAUDE_FREE_ONLY to see the paid catalogue."
+    fi
+    die "$DEEPAI_CATALOG_URL returned no models this key can use.
+       ${HTTP_BODY:0:300}"
+  fi
 elif [[ "$PROVIDER_KIND" == "anthropic" ]]; then
-  # Native providers: the same /v1/models answer that validated the key is the
+  # Native providers: the same catalog answer that validated the key is the
   # catalog. Entries may carry their own label, context length and pricing
   # (coarena does), and some fund only a free tier behind `:free` ids.
   ALL_MODELS="$(ZYNU_CLAUDE_PROVIDER_ACTIVE="$PROVIDER" parse_catalog || true)"
@@ -2147,21 +2957,28 @@ elif [[ "$PROVIDER_KIND" == "anthropic" ]]; then
        Unset ZYNU_CLAUDE_FREE_ONLY to see the paid catalogue, or pick another provider."
       fi
     else
-      die "$BASE_URL/v1/models returned no models this key can use.
+      local _anth_path _anth_url _anth_label
+      _anth_path="$(provider_models_path "$PROVIDER")"
+      _anth_url="$(provider_catalog_url "$PROVIDER" 2>/dev/null || true)"
+      _anth_label="${_anth_url:-$BASE_URL$_anth_path}"
+      die "$_anth_label returned no models this key can use.
        ${HTTP_BODY:0:300}"
     fi
   fi
 elif [[ "$PROVIDER" != "numes" ]]; then
-  # Any other OpenAI-compatible provider (wandb, groq). Its catalog is a plain
-  # /v1/models list with none of Numes' filter parameters, so the shared parser
-  # is used rather than the Numes-specific one. The path itself is per-provider:
-  # Groq's base already carries /v1 for the proxy's sake.
-  api_get "$(provider_models_path "$PROVIDER")"
+  # Any other OpenAI-compatible provider (W&B, Groq, CanTrust, UnoRouter, ...).
+  # Its catalog is a plain models list with none of Numes' filter parameters, so
+  # the shared parser is used rather than the Numes-specific one. The path is
+  # per-provider (see provider_models_path) because some bases already carry
+  # /v1 (Groq, Inferway) or target another route (CanTrust /api/models).
+  local _models_path
+  _models_path="$(provider_models_path "$PROVIDER")"
+  api_get "$_models_path"
   if [[ "$HTTP_CODE" != "200" ]]; then
-    die "$BASE_URL$(provider_models_path "$PROVIDER") answered HTTP $HTTP_CODE.
+    die "$BASE_URL$_models_path answered HTTP $HTTP_CODE.
        ${HTTP_BODY:0:300}"
   fi
-  ALL_MODELS="$(parse_catalog || true)"
+  ALL_MODELS="$(ZYNU_CLAUDE_PROVIDER_ACTIVE="$PROVIDER" parse_catalog || true)"
   if [[ -z "$ALL_MODELS" && "${ZYNU_CLAUDE_FREE_ONLY:-0}" == "1" ]]; then
     local paid cheapest c_id c_price c_ctx
     paid="$(parse_catalog_unfiltered || true)"
@@ -2181,7 +2998,7 @@ elif [[ "$PROVIDER" != "numes" ]]; then
       die "$PROVIDER_TITLE lists no models priced free, and free-only is on.
        Unset ZYNU_CLAUDE_FREE_ONLY to see the paid catalogue."
     fi
-    die "$BASE_URL/v1/models returned no models this key can use.
+    die "$BASE_URL$_models_path returned no models this key can use.
        ${HTTP_BODY:0:300}"
   fi
 else
@@ -2320,13 +3137,16 @@ fi
 
 # --- the per-provider proxy --------------------------------------------------
 #
-# One proxy process per provider. For an OpenAI-compatible provider (numes,
-# nvidia, groq) it translates Anthropic Messages to Chat Completions and back,
-# with native tool calls and SSE. For a native-Anthropic provider (logfare,
-# coarena, tokenharbor, openrouter, kenari, crowllm) it passes the request
-# through unchanged. In both cases it absorbs 429s and 5xx with named or
-# exponential backoff, so the session never has to. It listens on loopback
-# only, on a port the kernel picks, for this session.
+# One proxy process per provider, launched through that provider's own
+# executable proxy file (zynu-<provider>-proxy, installed from scripts/proxies).
+# For an OpenAI-compatible provider (numes, nvidia, groq, cantrust, inferway,
+# gemini, wandb, deepai, tokenrouter) it translates Anthropic Messages to Chat
+# Completions and back, with native tool calls and SSE. For a native-Anthropic
+# provider (logfare, coarena, tokenharbor, openrouter, kenari, crowllm,
+# unorouter, tokenreply, literouter, beatapi, aihubmix, apinex, sandbase) it
+# passes the request through unchanged. In both cases it absorbs 429s and 5xx
+# with named or exponential backoff, so the session never has to. It listens on
+# loopback only, on a port the kernel picks, for this session.
 
 PROXY_BASE="${ZYNU_CLAUDE_PROXY_URL:-}"
 PROXY_BASE="${PROXY_BASE%/}"
@@ -2351,6 +3171,22 @@ cleanup_proxy() {
 start_proxy() {
   [[ -n "$PROXY_BASE" ]] && return 0
 
+  # Prefer this provider's own proxy launcher over the shared engine, unless
+  # the caller pinned ZYNU_CLAUDE_PROXY_BIN explicitly. The launcher carries
+  # the same provider name we pass below and looks for the engine beside it.
+  if [[ -z "${ZYNU_CLAUDE_PROXY_BIN:-}" ]]; then
+    local _prov_proxy="" _cand=""
+    for _cand in "$_self_dir/zynu-${PROVIDER}-proxy" \
+                 "$_self_dir/proxies/zynu-${PROVIDER}-proxy" \
+                 "$_self_dir/../proxies/zynu-${PROVIDER}-proxy"; do
+      if [[ -f "$_cand" ]]; then
+        _prov_proxy="$_cand"
+        break
+      fi
+    done
+    [[ -n "$_prov_proxy" ]] && PROXY_BIN="$_prov_proxy"
+  fi
+
   [[ -f "$PROXY_BIN" ]] \
     || die "the translation proxy is missing: $PROXY_BIN
        Re-run install.sh, or set ZYNU_CLAUDE_PROXY_BIN."
@@ -2371,11 +3207,19 @@ start_proxy() {
   [[ -n "$maxout" ]] || maxout=0
 
   # Parent pid: the proxy exits if this wrapper disappears without cleanup.
-  # The key is explicitly unset in the proxy's environment: Claude Code sends
-  # it on each request as a bearer token, so a local process that finds the
-  # port still cannot spend the user's balance.
+  # Every provider key is unset in the proxy's environment, not just the active
+  # one: the proxy falls back to env keys when a request carries none, and a
+  # proxy launched for provider B must never be able to read provider A's key.
+  # Claude Code sends the key on each request as a bearer token.
   (
-    unset NUMES_API_KEY NVIDIA_API_KEY ZYNU_CLAUDE_API_KEY
+    _p=""
+    _v=""
+    for _p in "${PROVIDERS_ALL[@]}"; do
+      _v="$(provider_key_var "$_p")"
+      if [[ -n "$_v" ]]; then unset "$_v" 2>/dev/null || true; fi
+    done
+    unset ZYNU_CLAUDE_API_KEY ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN \
+          NUMES_API_KEY NVIDIA_API_KEY 2>/dev/null || true
     exec "$PYTHON" "$PROXY_BIN" \
       --port 0 \
       --port-file "$_port_file" \
@@ -2426,20 +3270,17 @@ trap cleanup_proxy EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# Every provider now runs behind its own proxy process. For an
-# OpenAI-compatible provider that is a translation layer; for a native-Anthropic
-# one it is a pass-through that absorbs 429s and 5xx, which is exactly the
-# layer a Logfare session lacked. The proxy picks its behaviour from the
-# provider name, so there is one branch here instead of two.
+# Every provider now runs behind its own proxy process and its own proxy file.
+# For an OpenAI-compatible provider that is a translation layer; for a
+# native-Anthropic one it is a pass-through that absorbs 429s and 5xx, which is
+# exactly the layer a Logfare session lacked. The proxy file pins the provider
+# profile, and start_proxy also passes the provider name, so two providers
+# cannot share a proxy or leak keys across the boundary.
 #
-# An externally supplied proxy (ZYNU_CLAUDE_PROXY_URL) was built for ONE
-# upstream. Handing it a different provider's key would either fail or, worse,
-# forward that key to the wrong host, so the override is only honoured for
-# Numes, the route it can actually serve.
-if [[ -n "${ZYNU_CLAUDE_PROXY_URL:-}" && "$PROVIDER" != "numes" ]]; then
-  PROXY_IGNORED="ZYNU_CLAUDE_PROXY_URL forwards to Numes, and this run is $PROVIDER_TITLE; starting a proxy for $PROVIDER."
-  PROXY_BASE=""
-fi
+# An externally supplied proxy (ZYNU_CLAUDE_PROXY_URL) is the caller's explicit
+# choice and is honoured provider-neutrally: PROXY_BASE was seeded from it
+# early, and start_proxy leaves it alone. Leave the override unset to get the
+# per-provider proxy above instead.
 start_proxy
 
 # --- hand off ----------------------------------------------------------------
@@ -2452,9 +3293,6 @@ SESSION_NOTE=""
 append_note() {
   if [[ -n "$SESSION_NOTE" ]]; then SESSION_NOTE+=" · $1"; else SESSION_NOTE="$1"; fi
 }
-if [[ -n "${PROXY_IGNORED:-}" ]]; then
-  append_note "ignoring ZYNU_CLAUDE_PROXY_URL: $PROXY_IGNORED"
-fi
 if [[ -n "$_prev_base_url" && "$_prev_base_url" != "$PROXY_BASE" ]]; then
   case "$_prev_base_url" in
     *tokenharbor*|*coarena*|*openrouter*|*localhost:4*|*127.0.0.1:4*)
@@ -2478,6 +3316,10 @@ export ANTHROPIC_SMALL_FAST_MODEL="$MODEL"
 export ANTHROPIC_DEFAULT_HAIKU_MODEL="$MODEL"
 export ANTHROPIC_DEFAULT_SONNET_MODEL="$MODEL"
 export ANTHROPIC_DEFAULT_OPUS_MODEL="$MODEL"
+export ANTHROPIC_DEFAULT_FABLE_MODEL="$MODEL"
+# Subagents and auxiliary calls use the selected model too, never a provider
+# default or a divergent companion model.
+export CLAUDE_CODE_SUBAGENT_MODEL="$MODEL"
 
 # Load-bearing. Claude Code prefers ANTHROPIC_AUTH_TOKEN (sent as
 # `Authorization: Bearer ...`) and falls back to ANTHROPIC_API_KEY (`x-api-key`)
@@ -2518,6 +3360,7 @@ fi
 # catalog's own context_length, so it follows the model rather than being
 # hardcoded here.
 _ctx="$(model_field "$MODEL" ctx)"
+_ctx_raw="$_ctx"
 if [[ -n "$_ctx" ]]; then
   # Claude Code caps the window it accepts at 1,000,000 and warns above it.
   # Numes advertises 1,048,576 for some models; clamping keeps the session
@@ -2526,6 +3369,35 @@ if [[ -n "$_ctx" ]]; then
     _ctx=1000000
   fi
   export CLAUDE_CODE_AUTO_COMPACT_WINDOW="$_ctx"
+fi
+
+# Keep Claude Code's requested output ceiling within the model's own limit:
+# asking for more is a 400 on many providers. Catalog values above 32768 are
+# capped there; a floor of 4096 keeps small models usable.
+_max_out="$(model_field "$MODEL" max_out)"
+if [[ "$_max_out" =~ ^[0-9]+$ && "$_max_out" -gt 0 ]]; then
+  (( _max_out > 32768 )) && _max_out=32768
+  (( _max_out < 4096 )) && _max_out=4096
+else
+  _max_out=32768
+fi
+if [[ "${ZYNU_CLAUDE_MAX_OUTPUT_TOKENS:-}" =~ ^[0-9]+$ ]]; then
+  _max_out="$ZYNU_CLAUDE_MAX_OUTPUT_TOKENS"
+  (( _max_out > 32768 )) && _max_out=32768
+  (( _max_out < 4096 )) && _max_out=4096
+fi
+export CLAUDE_CODE_MAX_OUTPUT_TOKENS="$_max_out"
+
+# A model below 1M context must not be planned against the 1M assumption.
+if [[ "$_ctx_raw" =~ ^[0-9]+$ && "$_ctx_raw" -gt 0 && "$_ctx_raw" -lt 1000000 ]]; then
+  export CLAUDE_CODE_DISABLE_1M_CONTEXT=1
+else
+  unset CLAUDE_CODE_DISABLE_1M_CONTEXT 2>/dev/null || true
+fi
+
+# Optional thinking budget. Unset (or 0) leaves Claude Code's own default.
+if [[ "${ZYNU_CLAUDE_THINKING_TOKENS:-}" =~ ^[0-9]+$       && "${ZYNU_CLAUDE_THINKING_TOKENS}" != "0" ]]; then
+  export MAX_THINKING_TOKENS="$ZYNU_CLAUDE_THINKING_TOKENS"
 fi
 
 # --- self-update -------------------------------------------------------------
@@ -2567,6 +3439,28 @@ if [[ "${ZYNU_CLAUDE_VERBOSE:-0}" == "1" ]]; then
   info "kind: $PROVIDER_KIND    endpoint: $PROXY_BASE"
   [[ -n "$SESSION_NOTE" ]] && info "$SESSION_NOTE"
 fi
+
+# The provider key variables are the wrapper's input, not the session's. Unset
+# every known key var (including one loaded from the keys file for this
+# provider) so Claude Code and every tool it starts see only the scoped
+# ANTHROPIC_AUTH_TOKEN, never another provider's credential.
+for _p in "${PROVIDERS_ALL[@]}"; do
+  _v="$(provider_key_var "$_p")"
+  if [[ -n "$_v" ]]; then unset "$_v" 2>/dev/null || true; fi
+done
+unset ZYNU_CLAUDE_API_KEY _p _v 2>/dev/null || true
+
+# The ZYNU_CLAUDE_* variables are the wrapper's own inputs. They are not the
+# session's either: leaving them set would let a provider wrapper started from
+# inside this session inherit the old provider's pin and proxy binary, and a
+# plain `zynu-claude` would silently reuse the old provider instead of opening
+# its menu. The session keeps its ANTHROPIC_* and CLAUDE_CODE_* variables.
+while IFS= read -r _v; do
+  case "$_v" in
+    ZYNU_CLAUDE_*) unset "$_v" 2>/dev/null || true ;;
+  esac
+done < <(compgen -e 2>/dev/null || true)
+unset _v 2>/dev/null || true
 
 # No exec: the proxy is a child of this shell and must be stopped when claude
 # exits. Running claude in the foreground keeps its TTY, exit status and signal

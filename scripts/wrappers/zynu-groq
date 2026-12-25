@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# zynu-groq - run zynu-claude against Groq through Groq's own proxy.
+#
+# This is Groq's provider-pinned wrapper: it pins ZYNU_CLAUDE_PROVIDER=groq
+# and this provider's own proxy file (zynu-groq-proxy), then hands every
+# argument verbatim to the shared zynu-claude runner. A Groq session cannot
+# borrow another provider's proxy or key.
+# Configure the key with GROQ_API_KEY (gsk_...), or put it in
+# ~/.config/zynu-claude/api-keys.env. Create one at
+# https://console.groq.com/keys.
+#
+# Every provider at once is on the menu: run plain `zynu-claude`.
+
+_zc_src="${BASH_SOURCE[0]}"
+while [[ -L "$_zc_src" ]]; do
+  _zc_dir="$(cd -P -- "$(dirname -- "$_zc_src")" && pwd)"
+  _zc_src="$(readlink -- "$_zc_src")"
+  [[ "$_zc_src" != /* ]] && _zc_src="$_zc_dir/$_zc_src"
+done
+_self_dir="$(cd -P -- "$(dirname -- "$_zc_src")" && pwd)"
+
+_runner=""
+for _cand in "$_self_dir/zynu-claude" "$_self_dir/../zynu-claude"; do
+  if [[ -f "$_cand" ]]; then
+    _runner="$_cand"
+    break
+  fi
+done
+if [[ -z "$_runner" ]]; then
+  printf '[zynu-groq] zynu-claude is not installed beside or above %s\n' "$_self_dir" >&2
+  exit 127
+fi
+
+_proxy=""
+for _cand in "$_self_dir/zynu-groq-proxy" "$_self_dir/../proxies/zynu-groq-proxy"; do
+  if [[ -f "$_cand" ]]; then
+    _proxy="$_cand"
+    break
+  fi
+done
+if [[ -z "$_proxy" ]]; then
+  printf '[zynu-groq] the Groq proxy is missing: expected zynu-groq-proxy beside %s\n' "$_self_dir" >&2
+  exit 127
+fi
+
+ZYNU_CLAUDE_PROVIDER=groq
+export ZYNU_CLAUDE_PROVIDER
+ZYNU_CLAUDE_PROXY_BIN="$_proxy"
+export ZYNU_CLAUDE_PROXY_BIN
+
+exec "$_runner" "$@"

@@ -6,10 +6,15 @@
 #   ./install.sh --uninstall    remove what this installer created
 #   ./install.sh --force        overwrite files you have hand-edited (still backs up)
 #   ./install.sh --no-rc        don't touch ~/.bashrc
+#   ./install.sh --skills       install the Claude Code skills (default)
 #   ./install.sh --no-skills    don't install the Claude Code skills
 #   ./install.sh --theme        also write the Zynu pink/purple palette into
 #                               your terminal (Terminator, xfce4-terminal, kitty)
 #   ./install.sh --help
+#
+# When run in a terminal, the installer asks whether to install the bundled
+# Claude Code skills. Enter or y installs them; n skips them. A non-interactive
+# install (no terminal) installs them by default unless --no-skills is given.
 #
 # Everything is derived from $HOME, so this works for any user on any machine.
 
@@ -58,9 +63,9 @@ MARKER_BEGIN="# >>> zynu-claude >>>"
 MARKER_END="# <<< zynu-claude <<<"
 
 # --- flags -------------------------------------------------------------------
-DRY_RUN=0 UNINSTALL=0 FORCE=0 TOUCH_RC=1 DO_THEME=0 DO_SKILLS=1
+DRY_RUN=0 UNINSTALL=0 FORCE=0 TOUCH_RC=1 DO_THEME=0 DO_SKILLS=1 DO_SKILLS_SET=0
 
-usage() { sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'; }
 
 while (($#)); do
   case "$1" in
@@ -68,7 +73,8 @@ while (($#)); do
     --uninstall) UNINSTALL=1 ;;
     --force)     FORCE=1 ;;
     --no-rc)     TOUCH_RC=0 ;;
-    --no-skills) DO_SKILLS=0 ;;
+    --skills)    DO_SKILLS=1; DO_SKILLS_SET=1 ;;
+    --no-skills) DO_SKILLS=0; DO_SKILLS_SET=1 ;;
     --theme)     DO_THEME=1 ;;
     -h|--help)   usage; exit 0 ;;
     *) printf 'unknown option: %s\n\n' "$1" >&2; usage >&2; exit 2 ;;
@@ -409,7 +415,7 @@ install_browsers() {
 install_skills() {
   local dest="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills"
   local src="$SRC_DIR/skills"
-  local count=0 skipped=0 category skill_dir name
+  local count=0 skipped=0 category skill_dir name reply=""
 
   if (( ! DO_SKILLS )); then
     warn "skipping the bundled skills (--no-skills)"
@@ -418,6 +424,24 @@ install_skills() {
   if [[ ! -d "$src" ]]; then
     warn "no skills/ directory beside this installer; skipping the skills"
     return 0
+  fi
+
+  # Ask in a terminal unless the caller already decided with --skills or
+  # --no-skills. Enter and y install them, matching the previous default. With
+  # no terminal (CI, piped install) keep the default install so an unattended
+  # setup still gets the full package; --no-skills is the explicit opt-out.
+  if (( ! DO_SKILLS_SET )); then
+    if { exec 3</dev/tty; } 2>/dev/null; then
+      printf '\n%s[?]%s Install the bundled Claude Code skills into %s?\n      [Y/n] ' \
+        "$C_SAY" "$C_OFF" "$dest" >&2
+      read -r reply <&3 || reply=""
+      exec 3<&-
+      case "$reply" in
+        [nN]|[nN][oO]) warn "skipping the bundled skills (answered no)"; return 0 ;;
+      esac
+    else
+      dim "  no terminal; installing the bundled skills by default (--no-skills to skip)"
+    fi
   fi
 
   say "installing the bundled Claude Code skills"
@@ -755,17 +779,19 @@ install_file "$SRC_DIR/scripts/zynu-claude-proxy" \
 install_file "$SRC_DIR/scripts/zynu-claude-update.sh" "$BIN_DIR/zynu-claude-update.sh" 755
 install_file "$SRC_DIR/scripts/zynu-browse" "$BIN_DIR/zynu-browse" 755
 
-# One pinned entry point per provider, so `zynu-groq`, `zynu-coarena` and the rest
-# skip the provider menu. They are thin shims that exec zynu-claude with
-# ZYNU_CLAUDE_PROVIDER set, so they never go stale on their own — but a provider
-# added to the wrapper needs a shim added here too.
-if [[ -d "$SRC_DIR/scripts/entrypoints" ]]; then
-  shopt -s nullglob
-  for _entry in "$SRC_DIR"/scripts/entrypoints/zynu-*; do
-    install_file "$_entry" "$BIN_DIR/$(basename -- "$_entry")" 755
-  done
-  shopt -u nullglob
-fi
+# One provider-pinned wrapper per provider, so `zynu-groq`, `zynu-coarena` and
+# the rest skip the provider menu and pin that provider's own proxy. Each
+# wrapper installs beside its own executable proxy, zynu-<provider>-proxy, so a
+# session for one provider can never borrow another provider's proxy file.
+for _dir in wrappers proxies; do
+  if [[ -d "$SRC_DIR/scripts/$_dir" ]]; then
+    shopt -s nullglob
+    for _entry in "$SRC_DIR/scripts/$_dir"/zynu-*; do
+      install_file "$_entry" "$BIN_DIR/$(basename -- "$_entry")" 755
+    done
+    shopt -u nullglob
+  fi
+done
 write_update_conf
 
 # The palette is opt-in: it rewrites the user's terminal colours, which is a
@@ -792,14 +818,18 @@ ok "done. Try:  zynu-claude --version"
 
 printf '\n'
 say "zynu-claude routes to any of: numes nvidia coarena tokenharbor openrouter"
-say "                              kenari crowllm logfare groq"
+say "                              kenari crowllm logfare groq cantrust"
+say "                              unorouter tokenreply inferway gemini wandb"
+say "                              deepai tokenrouter literouter beatapi"
+say "                              aihubmix apinex sandbase"
 say "  Run zynu-claude and pick a provider; it asks for that provider's key once"
 say "  and saves it to $STATE_DIR/<provider>.key (mode 600)."
-say "  Pin one provider with its shim instead: zynu-numes, zynu-groq, zynu-logfare,"
-say "  … (see $BIN_DIR/zynu-*)."
-say "  Each provider runs behind its own proxy process, on loopback, for the"
-say "  session only; it needs python3. For an OpenAI provider it translates"
-say "  Anthropic Messages; for a native provider it passes the request through."
+say "  Pin one provider with its wrapper instead: zynu-numes, zynu-groq,"
+say "  zynu-logfare, zynu-deepai, ... (see $BIN_DIR/zynu-*)."
+say "  Each wrapper runs that provider's own proxy executable (zynu-<provider>-proxy),"
+say "  on loopback, for the session only; it needs python3. For an OpenAI provider"
+say "  it translates Anthropic Messages; for a native provider it passes through."
+say "  Each provider keeps its own key, remembered model and free-only setting."
 say "  In both cases it absorbs rate limits, so the session sees a reply."
 
 (( PREREQ_FAILED )) && exit 1
